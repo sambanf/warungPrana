@@ -1,0 +1,48 @@
+# Woodpecker CI — Warung Prana Kas
+#
+# Alur:
+#   1. check  : typecheck + build SvelteKit (semua push & pull request)
+#   2. deploy : build image Docker + jalankan ulang container di server (hanya push ke `main` / manual)
+#
+# Syarat:
+#   - Woodpecker agent berjalan di server yang sama dengan CasaOS (Docker host target).
+#   - Repo ditandai "Trusted" di Woodpecker (Settings → Project → Trusted) agar boleh mount Docker socket.
+#   - Secret `app_env` dibuat di Woodpecker (isi seperti file .env, lihat .env.example).
+
+when:
+  - event: [push, pull_request, manual]
+
+steps:
+  - name: check
+    image: node:24-alpine
+    commands:
+      - npm ci --no-audit --no-fund
+      - npm run check
+      - npm run build
+
+  - name: deploy
+    image: docker:27-cli
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      APP_ENV:
+        from_secret: app_env
+    commands:
+      # Tulis env produksi dari secret (file ini tidak ikut masuk image karena ada di .dockerignore)
+      - printf '%s\n' "$${APP_ENV}" > .env.prod
+      - docker compose -f docker-compose.prod.yml -p warung-prana up -d --build --remove-orphans
+      # Tunggu sampai healthcheck container sehat (maks ~90 detik)
+      - |
+        for i in $$(seq 1 30); do
+          STATUS=$$(docker inspect -f '{{.State.Health.Status}}' warung-prana 2>/dev/null || echo "starting")
+          echo "Status container: $$STATUS"
+          if [ "$$STATUS" = "healthy" ]; then exit 0; fi
+          if [ "$$STATUS" = "unhealthy" ]; then docker logs --tail 50 warung-prana; exit 1; fi
+          sleep 3
+        done
+        echo "Container tidak sehat dalam batas waktu"; docker logs --tail 50 warung-prana; exit 1
+      - docker image prune -f
+      - rm -f .env.prod
+    when:
+      - event: [push, manual]
+        branch: main
