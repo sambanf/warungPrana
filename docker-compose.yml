@@ -1,0 +1,59 @@
+name: warung-prana
+services:
+  warung-prana:
+    image: warung-prana:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: warung-prana
+    restart: unless-stopped
+    ports:
+      - target: 3000
+        published: "3000"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/warung-prana/data
+        target: /app/data
+    environment:
+      - TZ=Asia/Jakarta
+      - DATA_DIR=/app/data
+      - PORT=3000
+      # Opsional: aktifkan PIN keamanan langsung dari env (4-6 digit)
+      # - APP_PIN=1234
+      # - AUTH_SECRET=ganti-dengan-string-acak
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_us: Timezone
+        - container: APP_PIN
+          description:
+            en_us: Optional 4-6 digit security PIN
+      ports:
+        - container: "3000"
+          description:
+            en_us: Web UI Port
+      volumes:
+        - container: /app/data
+          description:
+            en_us: SQLite database folder (warung-prana.db)
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: warung-prana
+  author: Warung Prana
+  category: Finance
+  description:
+    en_us: Aplikasi buku kas & pencatatan transferan harian (BCA, DANA, Payout, Belanja Barang) untuk Warung Prana.
+  developer: Warung Prana
+  icon: https://raw.githubusercontent.com/lucide-icons/lucide/main/icons/store.svg
+  index: /
+  port_map: "3000"
+  scheme: http
+  tagline:
+    en_us: Buku Kas Digital & Laporan Bulanan Warung Prana
+  title:
+    en_us: Warung Prana Kas

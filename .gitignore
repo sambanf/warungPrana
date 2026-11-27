@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Build output
+.svelte-kit/
+build/
+.vite/
+
+# Local SQLite database & env
+data/
+.env
+.env.*
+!.env.example
+
+# OS / Logs / Private data
+.DS_Store
+*.log
+*.xlsx

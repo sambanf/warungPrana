@@ -1,0 +1,479 @@
+<script lang="ts">
+	import { appStore } from '$lib/stores.svelte';
+	import {
+		formatInputNumber,
+		formatRupiah,
+		getCurrentMonthStr,
+		parseRupiahInput
+	} from '$lib/format';
+	import {
+		Store,
+		Wallet,
+		Download,
+		Upload,
+		ShieldCheck,
+		Plus,
+		X,
+		FileSpreadsheet,
+		Database
+	} from 'lucide-svelte';
+
+	let shopName = $state('');
+	let openingInput = $state('');
+	let channels = $state<string[]>([]);
+	let categories = $state<string[]>([]);
+	let newChannel = $state('');
+	let newCategory = $state('');
+
+	let exportMonth = $state(getCurrentMonthStr());
+	let exportYear = $state(Number(getCurrentMonthStr().slice(0, 4)));
+
+	// PIN Form
+	let currentPin = $state('');
+	let newPin = $state('');
+	let savingPin = $state(false);
+
+	let savingBasic = $state(false);
+	let restoring = $state(false);
+
+	$effect(() => {
+		shopName = appStore.settings.shop_name;
+		openingInput = formatInputNumber(String(appStore.settings.opening_balance), true);
+		channels = [...appStore.settings.payment_channels];
+		categories = [...appStore.settings.expense_categories];
+	});
+
+	let parsedOpening = $derived(parseRupiahInput(openingInput, true));
+
+	async function saveBasicSettings() {
+		savingBasic = true;
+		try {
+			const res = await fetch('/api/settings', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					shop_name: shopName.trim() || 'Warung Prana',
+					opening_balance: parsedOpening,
+					opening_configured: true,
+					payment_channels: channels,
+					expense_categories: categories
+				})
+			});
+			const data = await res.json();
+			if (!res.ok) {
+				appStore.notify(data.error || 'Gagal menyimpan pengaturan', 'error');
+				return;
+			}
+			appStore.settings = data;
+			appStore.notify('Pengaturan berhasil disimpan');
+			appStore.triggerRefresh();
+		} finally {
+			savingBasic = false;
+		}
+	}
+
+	function addChannel() {
+		const v = newChannel.trim();
+		if (!v || channels.some((c) => c.toLowerCase() === v.toLowerCase())) return;
+		channels = [...channels, v];
+		newChannel = '';
+	}
+
+	function removeChannel(ch: string) {
+		if (channels.length <= 1) {
+			appStore.notify('Minimal harus ada 1 metode pemasukan', 'error');
+			return;
+		}
+		channels = channels.filter((c) => c !== ch);
+	}
+
+	function addCategory() {
+		const v = newCategory.trim();
+		if (!v || categories.some((c) => c.toLowerCase() === v.toLowerCase())) return;
+		categories = [...categories, v];
+		newCategory = '';
+	}
+
+	function removeCategory(cat: string) {
+		if (categories.length <= 1) {
+			appStore.notify('Minimal harus ada 1 kategori belanja', 'error');
+			return;
+		}
+		categories = categories.filter((c) => c !== cat);
+	}
+
+	async function updatePin(disable = false) {
+		savingPin = true;
+		try {
+			const res = await fetch('/api/settings', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					action: 'set_pin',
+					current_pin: currentPin,
+					new_pin: disable ? '' : newPin
+				})
+			});
+			const data = await res.json();
+			if (!res.ok) {
+				appStore.notify(data.error || 'Gagal mengatur PIN', 'error');
+				return;
+			}
+			appStore.settings = data;
+			currentPin = '';
+			newPin = '';
+			appStore.notify(disable ? 'PIN keamanan dinonaktifkan' : 'PIN keamanan berhasil disimpan');
+		} finally {
+			savingPin = false;
+		}
+	}
+
+	async function handleRestoreFile(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+
+		if (
+			!confirm(
+				'Restore backup akan MENGGANTI semua data transaksi & pelanggan yang ada sekarang. Lanjutkan?'
+			)
+		) {
+			input.value = '';
+			return;
+		}
+
+		restoring = true;
+		try {
+			const text = await file.text();
+			const payload = JSON.parse(text);
+			const res = await fetch('/api/backup/restore', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(payload)
+			});
+			const data = await res.json();
+			if (!res.ok) {
+				appStore.notify(data.error || 'Gagal restore backup', 'error');
+				return;
+			}
+			appStore.notify(
+				`Backup dipulihkan: ${data.transactionsRestored} transaksi, ${data.customersRestored} pelanggan`
+			);
+			await appStore.loadBootstrap();
+			appStore.triggerRefresh();
+		} catch {
+			appStore.notify('File JSON tidak valid', 'error');
+		} finally {
+			restoring = false;
+			input.value = '';
+		}
+	}
+</script>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-5">
+	<div>
+		<h1 class="text-xl font-bold text-stone-900">Pengaturan & Backup</h1>
+		<p class="text-xs text-stone-500">Atur saldo awal, metode pembayaran, export Excel, backup & PIN</p>
+	</div>
+
+	<!-- Card 1: Identitas & Saldo Awal -->
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			saveBasicSettings();
+		}}
+		class="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-2xs space-y-5"
+	>
+		<div class="flex items-center gap-2.5 border-b border-stone-100 pb-3">
+			<Store class="w-5 h-5 text-teal-700" />
+			<h2 class="font-bold text-stone-900 text-sm">Toko & Saldo Awal</h2>
+		</div>
+
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+			<div>
+				<label for="s-name" class="block text-xs font-semibold text-stone-600 mb-1.5">Nama Toko</label>
+				<input
+					id="s-name"
+					type="text"
+					bind:value={shopName}
+					class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm font-semibold focus:bg-white focus:border-teal-600 focus:outline-none"
+				/>
+			</div>
+
+			<div>
+				<label for="s-open" class="block text-xs font-semibold text-stone-600 mb-1.5">
+					Saldo Awal Keseluruhan (bisa minus)
+				</label>
+				<div class="relative">
+					<span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-stone-400">Rp</span>
+					<input
+						id="s-open"
+						type="text"
+						inputmode="text"
+						value={openingInput}
+						oninput={(e) => (openingInput = formatInputNumber(e.currentTarget.value, true))}
+						placeholder="0 atau -484.636"
+						class="w-full rounded-xl border border-stone-200 bg-stone-50 pl-10 pr-3.5 py-2.5 text-sm font-bold tabular-nums focus:bg-white focus:border-teal-600 focus:outline-none"
+					/>
+				</div>
+				<p class="text-[11px] text-stone-400 mt-1">
+					Preview: <strong class="{parsedOpening < 0 ? 'text-rose-600' : 'text-teal-700'}">{formatRupiah(parsedOpening)}</strong>
+				</p>
+			</div>
+		</div>
+
+		<!-- Payment Channels -->
+		<div class="pt-2 border-t border-stone-100">
+			<span class="block text-xs font-semibold text-stone-600 mb-2">
+				Metode Pemasukan (Transfer / Kas)
+			</span>
+			<div class="flex flex-wrap gap-1.5 mb-2.5">
+				{#each channels as ch}
+					<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-100 text-stone-800 text-xs font-semibold">
+						{ch}
+						<button type="button" onclick={() => removeChannel(ch)} class="text-stone-400 hover:text-rose-600 cursor-pointer">
+							<X class="w-3.5 h-3.5" />
+						</button>
+					</span>
+				{/each}
+			</div>
+			<div class="flex gap-2 max-w-sm">
+				<input
+					type="text"
+					placeholder="Tambah metode (misal: Mandiri, GoPay)..."
+					bind:value={newChannel}
+					onkeydown={(e) => {
+						if (e.key === 'Enter') {
+							e.preventDefault();
+							addChannel();
+						}
+					}}
+					class="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs focus:bg-white focus:border-teal-600 focus:outline-none"
+				/>
+				<button
+					type="button"
+					onclick={addChannel}
+					class="px-3 py-2 rounded-xl bg-stone-800 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+				>
+					<Plus class="w-3.5 h-3.5" /> Tambah
+				</button>
+			</div>
+		</div>
+
+		<!-- Expense Categories -->
+		<div class="pt-2 border-t border-stone-100">
+			<span class="block text-xs font-semibold text-stone-600 mb-2">
+				Kategori Belanja Barang
+			</span>
+			<div class="flex flex-wrap gap-1.5 mb-2.5">
+				{#each categories as cat}
+					<span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 text-rose-800 text-xs font-semibold">
+						{cat}
+						<button type="button" onclick={() => removeCategory(cat)} class="text-rose-400 hover:text-rose-700 cursor-pointer">
+							<X class="w-3.5 h-3.5" />
+						</button>
+					</span>
+				{/each}
+			</div>
+			<div class="flex gap-2 max-w-sm">
+				<input
+					type="text"
+					placeholder="Tambah kategori barang..."
+					bind:value={newCategory}
+					onkeydown={(e) => {
+						if (e.key === 'Enter') {
+							e.preventDefault();
+							addCategory();
+						}
+					}}
+					class="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs focus:bg-white focus:border-teal-600 focus:outline-none"
+				/>
+				<button
+					type="button"
+					onclick={addCategory}
+					class="px-3 py-2 rounded-xl bg-stone-800 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+				>
+					<Plus class="w-3.5 h-3.5" /> Tambah
+				</button>
+			</div>
+		</div>
+
+		<div class="pt-2 flex justify-end">
+			<button
+				type="submit"
+				disabled={savingBasic}
+				class="px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-bold shadow-xs transition cursor-pointer"
+			>
+				{savingBasic ? 'Menyimpan...' : 'Simpan Pengaturan'}
+			</button>
+		</div>
+	</form>
+
+	<!-- Card 2: Export Excel & Backup JSON -->
+	<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+		<div class="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-2xs space-y-4">
+			<div class="flex items-center gap-2.5 border-b border-stone-100 pb-3">
+				<FileSpreadsheet class="w-5 h-5 text-emerald-700" />
+				<h2 class="font-bold text-stone-900 text-sm">Export Laporan Excel (.xlsx)</h2>
+			</div>
+
+			<div class="space-y-3">
+				<div>
+					<label for="exp-m" class="block text-xs font-semibold text-stone-600 mb-1">Laporan Bulanan</label>
+					<div class="flex gap-2">
+						<input
+							id="exp-m"
+							type="month"
+							bind:value={exportMonth}
+							class="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold"
+						/>
+						<a
+							href="/api/export/excel?type=month&month={exportMonth}"
+							class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+						>
+							<Download class="w-3.5 h-3.5" /> Unduh
+						</a>
+					</div>
+				</div>
+
+				<div>
+					<label for="exp-y" class="block text-xs font-semibold text-stone-600 mb-1">Laporan Tahunan (12 Bulan)</label>
+					<div class="flex gap-2">
+						<input
+							id="exp-y"
+							type="number"
+							min="2020"
+							max="2099"
+							bind:value={exportYear}
+							class="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold tabular-nums"
+						/>
+						<a
+							href="/api/export/excel?type=year&year={exportYear}"
+							class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-1.5"
+						>
+							<Download class="w-3.5 h-3.5" /> Unduh
+						</a>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<div class="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-2xs space-y-4">
+			<div class="flex items-center gap-2.5 border-b border-stone-100 pb-3">
+				<Database class="w-5 h-5 text-blue-700" />
+				<h2 class="font-bold text-stone-900 text-sm">Backup & Restore Data</h2>
+			</div>
+			<p class="text-xs text-stone-500">
+				Simpan seluruh database (transaksi, pelanggan, barang, & saldo awal) ke file JSON untuk cadangan rutin.
+			</p>
+			<div class="flex flex-col gap-2.5">
+				<a
+					href="/api/backup"
+					class="w-full py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+				>
+					<Download class="w-4 h-4" />
+					Download Backup (.json)
+				</a>
+
+				<label
+					class="w-full py-2.5 px-4 rounded-xl border border-stone-300 hover:bg-stone-50 text-stone-700 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+				>
+					<Upload class="w-4 h-4" />
+					{restoring ? 'Memulihkan...' : 'Restore dari File Backup (.json)'}
+					<input
+						type="file"
+						accept="application/json,.json"
+						onchange={handleRestoreFile}
+						disabled={restoring}
+						class="hidden"
+					/>
+				</label>
+			</div>
+		</div>
+	</div>
+
+	<!-- Card 3: PIN Keamanan Online -->
+	<div class="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-2xs space-y-4">
+		<div class="flex items-center justify-between border-b border-stone-100 pb-3">
+			<div class="flex items-center gap-2.5">
+				<ShieldCheck class="w-5 h-5 text-teal-700" />
+				<div>
+					<h2 class="font-bold text-stone-900 text-sm">Kunci PIN Keamanan (Online)</h2>
+					<p class="text-[11px] text-stone-500">
+						Lindungi buku kas saat diakses lewat internet / Cloudflare Tunnel / CasaOS
+					</p>
+				</div>
+			</div>
+			<span
+				class="text-[11px] font-bold px-2.5 py-1 rounded-full
+				{appStore.settings.has_pin ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-100 text-stone-500'}"
+			>
+				{appStore.settings.has_pin ? 'PIN Aktif' : 'Belum Aktif'}
+			</span>
+		</div>
+
+		{#if appStore.settings.pin_from_env}
+			<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+				PIN saat ini dikontrol melalui environment variable <code class="font-mono font-bold">APP_PIN</code> di Docker / CasaOS. Ubah lewat konfigurasi container jika ingin menggantinya.
+			</p>
+		{:else}
+			<form
+				onsubmit={(e) => {
+					e.preventDefault();
+					updatePin(false);
+				}}
+				class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+			>
+				{#if appStore.settings.has_pin}
+					<div>
+						<label for="p-old" class="block text-xs font-semibold text-stone-600 mb-1">PIN Lama</label>
+						<input
+							id="p-old"
+							type="password"
+							inputmode="numeric"
+							maxlength="6"
+							bind:value={currentPin}
+							required
+							placeholder="••••"
+							class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm tracking-widest"
+						/>
+					</div>
+				{/if}
+				<div>
+					<label for="p-new" class="block text-xs font-semibold text-stone-600 mb-1">
+						{appStore.settings.has_pin ? 'PIN Baru (4-6 digit)' : 'Buat PIN (4-6 digit angka)'}
+					</label>
+					<input
+						id="p-new"
+						type="password"
+						inputmode="numeric"
+						maxlength="6"
+						bind:value={newPin}
+						required
+						placeholder="Contoh: 1234"
+						class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm tracking-widest"
+					/>
+				</div>
+				<div class="flex gap-2">
+					<button
+						type="submit"
+						disabled={savingPin || newPin.length < 4}
+						class="flex-1 py-2.5 px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-stone-200 disabled:text-stone-400 text-white text-xs font-bold cursor-pointer"
+					>
+						{appStore.settings.has_pin ? 'Ganti PIN' : 'Aktifkan PIN'}
+					</button>
+					{#if appStore.settings.has_pin}
+						<button
+							type="button"
+							disabled={savingPin || !currentPin}
+							onclick={() => updatePin(true)}
+							class="py-2.5 px-3 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-40 text-xs font-bold cursor-pointer"
+						>
+							Matikan
+						</button>
+					{/if}
+				</div>
+			</form>
+		{/if}
+	</div>
+</div>
