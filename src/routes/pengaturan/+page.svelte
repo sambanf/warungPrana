@@ -15,6 +15,7 @@
 		Plus,
 		X,
 		FileSpreadsheet,
+		FileUp,
 		Database
 	} from 'lucide-svelte';
 
@@ -125,6 +126,94 @@
 			appStore.notify(disable ? 'PIN keamanan dinonaktifkan' : 'PIN keamanan berhasil disimpan');
 		} finally {
 			savingPin = false;
+		}
+	}
+
+	// Excel import
+	type ImportSummary = {
+		count: number;
+		count_in: number;
+		count_out: number;
+		total_in: number;
+		total_out: number;
+		first_date: string | null;
+		last_date: string | null;
+	};
+	type ImportCheck = {
+		summary: ImportSummary;
+		errors: { row: number; message: string }[];
+		error_count: number;
+	};
+	let importFile = $state<File | null>(null);
+	let importMode = $state<'append' | 'replace'>('append');
+	let importCheck = $state<ImportCheck | null>(null);
+	let importBusy = $state(false);
+	let importInput = $state<HTMLInputElement | null>(null);
+
+	function resetImport() {
+		importFile = null;
+		importCheck = null;
+		if (importInput) importInput.value = '';
+	}
+
+	async function sendImport(dryRun: boolean) {
+		if (!importFile) return null;
+		const fd = new FormData();
+		fd.append('file', importFile);
+		fd.append('mode', importMode);
+		if (dryRun) fd.append('dry_run', '1');
+		const res = await fetch('/api/import/excel', { method: 'POST', body: fd });
+		return { res, data: await res.json() };
+	}
+
+	async function handleImportFile(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		importFile = input.files?.[0] ?? null;
+		importCheck = null;
+		if (!importFile) return;
+		importBusy = true;
+		try {
+			const out = await sendImport(true);
+			if (!out) return;
+			if (!out.res.ok) {
+				appStore.notify(out.data.error || 'Gagal membaca file Excel', 'error');
+				resetImport();
+				return;
+			}
+			importCheck = out.data;
+		} catch {
+			appStore.notify('Gagal membaca file Excel', 'error');
+			resetImport();
+		} finally {
+			importBusy = false;
+		}
+	}
+
+	async function confirmImport() {
+		if (!importFile || !importCheck) return;
+		if (
+			importMode === 'replace' &&
+			!confirm('Mode "Ganti Semua" akan MENGHAPUS semua transaksi, pelanggan & barang yang ada sekarang. Lanjutkan?')
+		) {
+			return;
+		}
+		importBusy = true;
+		try {
+			const out = await sendImport(false);
+			if (!out) return;
+			if (!out.res.ok) {
+				appStore.notify(out.data.error || 'Gagal import Excel', 'error');
+				if (out.data.summary) importCheck = out.data;
+				return;
+			}
+			appStore.notify(`Import berhasil: ${out.data.imported} transaksi`);
+			resetImport();
+			await appStore.loadBootstrap();
+			appStore.triggerRefresh();
+		} catch {
+			appStore.notify('Gagal import Excel', 'error');
+		} finally {
+			importBusy = false;
 		}
 	}
 
@@ -390,6 +479,110 @@
 				</label>
 			</div>
 		</div>
+	</div>
+
+	<!-- Card: Import Excel -->
+	<div class="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-2xs space-y-4">
+		<div class="flex items-center gap-2.5 border-b border-stone-100 pb-3">
+			<FileUp class="w-5 h-5 text-amber-700" />
+			<h2 class="font-bold text-stone-900 text-sm">Import Transaksi dari Excel</h2>
+		</div>
+		<p class="text-xs text-stone-500">
+			Unduh template, isi transaksi (satu baris satu transaksi), lalu upload. File dicek dulu sebelum disimpan.
+		</p>
+
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+			<a
+				href="/api/import/excel"
+				class="w-full py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+			>
+				<Download class="w-4 h-4" />
+				Download Template Import (.xlsx)
+			</a>
+			<label
+				class="w-full py-2.5 px-4 rounded-xl border border-stone-300 hover:bg-stone-50 text-stone-700 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+			>
+				<Upload class="w-4 h-4" />
+				{importBusy && !importCheck ? 'Memeriksa file...' : importFile ? importFile.name : 'Pilih File Excel (.xlsx)'}
+				<input
+					bind:this={importInput}
+					type="file"
+					accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+					onchange={handleImportFile}
+					disabled={importBusy}
+					class="hidden"
+				/>
+			</label>
+		</div>
+
+		{#if importCheck}
+			<div class="rounded-xl border border-stone-200 bg-stone-50 p-4 space-y-3">
+				<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+					<div>
+						<div class="text-stone-500">Jumlah baris</div>
+						<div class="font-bold text-stone-900 tabular-nums">{importCheck.summary.count}</div>
+					</div>
+					<div>
+						<div class="text-stone-500">Periode</div>
+						<div class="font-bold text-stone-900 tabular-nums">
+							{importCheck.summary.first_date ?? '-'} s/d {importCheck.summary.last_date ?? '-'}
+						</div>
+					</div>
+					<div>
+						<div class="text-stone-500">Total IN ({importCheck.summary.count_in})</div>
+						<div class="font-bold text-teal-700 tabular-nums">{formatRupiah(importCheck.summary.total_in)}</div>
+					</div>
+					<div>
+						<div class="text-stone-500">Total OUT ({importCheck.summary.count_out})</div>
+						<div class="font-bold text-rose-600 tabular-nums">{formatRupiah(importCheck.summary.total_out)}</div>
+					</div>
+				</div>
+
+				{#if importCheck.error_count > 0}
+					<div class="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 space-y-1">
+						<div class="font-bold">{importCheck.error_count} baris bermasalah — perbaiki di Excel lalu pilih file lagi:</div>
+						<ul class="list-disc pl-4 max-h-40 overflow-y-auto">
+							{#each importCheck.errors as err}
+								<li>Baris {err.row}: {err.message}</li>
+							{/each}
+						</ul>
+					</div>
+				{:else}
+					<fieldset class="flex flex-col sm:flex-row gap-2 text-xs">
+						<legend class="sr-only">Mode import</legend>
+						<label class="flex items-center gap-2 cursor-pointer">
+							<input type="radio" bind:group={importMode} value="append" />
+							<span><strong>Tambahkan</strong> ke data yang ada</span>
+						</label>
+						<label class="flex items-center gap-2 cursor-pointer sm:ml-4">
+							<input type="radio" bind:group={importMode} value="replace" />
+							<span><strong class="text-rose-700">Ganti Semua</strong> data dengan isi file</span>
+						</label>
+					</fieldset>
+				{/if}
+
+				<div class="flex justify-end gap-2">
+					<button
+						type="button"
+						onclick={resetImport}
+						disabled={importBusy}
+						class="px-4 py-2 rounded-xl border border-stone-300 text-stone-700 text-xs font-bold cursor-pointer"
+					>
+						Batal
+					</button>
+					{#if importCheck.error_count === 0 && importCheck.summary.count > 0}
+						<button
+							type="button"
+							onclick={confirmImport}
+							disabled={importBusy}
+							class="px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold cursor-pointer"
+						>
+							{importBusy ? 'Mengimport...' : `Import ${importCheck.summary.count} Transaksi`}
+						</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
 	</div>
 
 	<!-- Card 3: PIN Keamanan Online -->

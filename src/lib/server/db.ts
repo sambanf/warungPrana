@@ -473,6 +473,60 @@ export function updateTransaction(
 	return db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as unknown as Transaction;
 }
 
+export function importTransactions(
+	rows: {
+		date: string;
+		type: TransactionType;
+		channel: string;
+		name: string;
+		category: string;
+		amount: number;
+		notes: string;
+	}[],
+	options: { replace: boolean }
+): { imported: number; deleted: number } {
+	const db = getDb();
+	const settings = getSettings();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		let deleted = 0;
+		if (options.replace) {
+			const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM transactions').get() as { cnt: number };
+			deleted = Number(cnt?.cnt || 0);
+			db.exec('DELETE FROM transactions; DELETE FROM customers; DELETE FROM items;');
+		}
+
+		const channels = [...settings.payment_channels];
+		const categories = [...settings.expense_categories];
+		const hasCi = (list: string[], v: string) => list.some((x) => x.toLowerCase() === v.toLowerCase());
+
+		for (const r of rows) {
+			createTransaction({
+				date: r.date,
+				type: r.type,
+				channel: r.channel,
+				category: r.category,
+				description: r.type === 'OUT' ? r.name : '',
+				customer_name: r.type === 'IN' ? r.name : '',
+				amount: r.amount,
+				notes: r.notes
+			});
+			if (r.type === 'IN' && r.channel && !hasCi(channels, r.channel)) channels.push(r.channel);
+			if (r.type === 'OUT' && r.channel === 'BARANG' && r.category && !hasCi(categories, r.category)) {
+				categories.push(r.category);
+			}
+		}
+
+		setSettingRaw('payment_channels', JSON.stringify(channels));
+		setSettingRaw('expense_categories', JSON.stringify(categories));
+		db.exec('COMMIT');
+		return { imported: rows.length, deleted };
+	} catch (err) {
+		db.exec('ROLLBACK');
+		throw err;
+	}
+}
+
 export function deleteTransaction(id: number): boolean {
 	const db = getDb();
 	const res = db.prepare('DELETE FROM transactions WHERE id = ?').run(id);

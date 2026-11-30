@@ -14,6 +14,7 @@ Dirancang khusus agar ringan, nyaman dipakai dari HP, dan siap di-deploy dalam *
 - **Dashboard Laporan & Grafik**: Tren bulanan (Jan–Des), arus kas harian, komposisi metode pemasukan & kategori pengeluaran, top pelanggan, dan rekap 12 bulan.
 - **Pelanggan & Katalog Barang**: Lihat riwayat transaksi per pelanggan dan fitur **Gabungkan Duplikat** untuk merapikan nama typo.
 - **Export Excel (`.xlsx`) & Backup JSON**: Export buku kas bulanan/tahunan siap cetak dan backup/restore seluruh database kapan saja.
+- **Import dari Excel (`.xlsx`)**: Download template di menu **Pengaturan**, isi transaksi, lalu upload. File dicek dulu (ringkasan + daftar baris bermasalah) sebelum disimpan; mode *Tambahkan* atau *Ganti Semua*. File buku kas lama (`Warung Prana Payout.xlsx`) bisa dikonversi ke format template dengan `node scripts/convert-legacy-payout.mjs "Warung Prana Payout.xlsx" "Warung Prana Import.xlsx"`.
 - **Kunci PIN Keamanan (Online)**: PIN 4–6 digit opsional (atur di menu **Pengaturan** atau lewat env `APP_PIN`).
 
 ## Tech Stack
