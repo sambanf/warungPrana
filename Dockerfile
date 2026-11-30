@@ -17,6 +17,8 @@ ENV PORT=3000
 ENV HOST=0.0.0.0
 ENV DATA_DIR=/app/data
 ENV TZ=Asia/Jakarta
+# Allow Excel import / JSON restore uploads larger than adapter-node's 512K default
+ENV BODY_SIZE_LIMIT=20M
 
 RUN apk add --no-cache tzdata && mkdir -p /app/data
 
