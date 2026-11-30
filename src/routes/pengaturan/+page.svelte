@@ -417,6 +417,7 @@
 							class="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold"
 						/>
 						<a
+							download
 							href="/api/export/excel?type=month&month={exportMonth}"
 							class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
 						>
@@ -437,6 +438,7 @@
 							class="flex-1 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold tabular-nums"
 						/>
 						<a
+							download
 							href="/api/export/excel?type=year&year={exportYear}"
 							class="px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-1.5"
 						>
@@ -457,6 +459,7 @@
 			</p>
 			<div class="flex flex-col gap-2.5">
 				<a
+					download
 					href="/api/backup"
 					class="w-full py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
 				>
@@ -493,6 +496,7 @@
 
 		<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
 			<a
+				download
 				href="/api/import/excel"
 				class="w-full py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
 			>

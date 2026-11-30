@@ -264,6 +264,7 @@
 			</div>
 
 			<a
+				download
 				href="/api/export/excel?type=year&year={year}"
 				class="px-3.5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5 shadow-xs transition"
 			>

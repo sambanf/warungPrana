@@ -13,7 +13,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		const created = createCustomer({
 			name: String(body?.name || ''),
 			preferred_channel: String(body?.preferred_channel || 'BCA'),
-			notes: String(body?.notes || '')
+			notes: String(body?.notes || ''),
+			phone: String(body?.phone || ''),
+			address: String(body?.address || ''),
+			area: String(body?.area || ''),
+			account_name: String(body?.account_name || '')
 		});
 		return json(created, { status: 201 });
 	} catch (err) {

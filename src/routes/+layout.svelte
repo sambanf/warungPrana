@@ -13,7 +13,8 @@
 		Settings,
 		Plus,
 		Store,
-		Lock
+		Lock,
+		ListChecks
 	} from 'lucide-svelte';
 
 	let { data, children } = $props();
@@ -43,6 +44,7 @@
 	const navItems = [
 		{ href: '/', label: 'Buku Kas', icon: BookOpen },
 		{ href: '/laporan', label: 'Laporan', icon: BarChart3 },
+		{ href: '/cek-transfer', label: 'Cek Transfer', icon: ListChecks },
 		{ href: '/master', label: 'Pelanggan', icon: Users },
 		{ href: '/pengaturan', label: 'Pengaturan', icon: Settings }
 	];
@@ -126,16 +128,27 @@
 						{appStore.settings.shop_name}
 					</span>
 				</div>
-				{#if appStore.settings.has_pin}
-					<button
-						type="button"
-						onclick={handleLockNow}
-						title="Kunci Aplikasi"
-						class="w-9 h-9 rounded-xl bg-stone-100 text-stone-600 flex items-center justify-center cursor-pointer"
+				<div class="flex items-center gap-2">
+					<a
+						href="/pengaturan"
+						title="Pengaturan"
+						aria-label="Pengaturan"
+						class="w-9 h-9 rounded-xl flex items-center justify-center
+						{isActive('/pengaturan') ? 'bg-teal-50 text-teal-700' : 'bg-stone-100 text-stone-600'}"
 					>
-						<Lock class="w-4 h-4" />
-					</button>
-				{/if}
+						<Settings class="w-4 h-4" />
+					</a>
+					{#if appStore.settings.has_pin}
+						<button
+							type="button"
+							onclick={handleLockNow}
+							title="Kunci Aplikasi"
+							class="w-9 h-9 rounded-xl bg-stone-100 text-stone-600 flex items-center justify-center cursor-pointer"
+						>
+							<Lock class="w-4 h-4" />
+						</button>
+					{/if}
+				</div>
 			</header>
 
 			<main class="flex-1 pb-24 lg:pb-10">

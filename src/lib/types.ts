@@ -10,8 +10,25 @@ export interface Transaction {
 	customer_name: string; // Normalized customer name for IN
 	amount: number; // Positive integer IDR
 	notes: string;
+	checked_at?: string | null; // ISO time it was ticked as found in the real bank / e-wallet history
 	created_at: string;
 	updated_at: string;
+}
+
+export interface TransferCheckChannel {
+	channel: string;
+	count: number;
+	amount: number;
+	checked_count: number;
+	checked_amount: number;
+}
+
+export interface TransferCheckResponse {
+	month: string;
+	kind: 'IN' | 'PAYOUT';
+	channels: TransferCheckChannel[];
+	totals: Omit<TransferCheckChannel, 'channel'>;
+	transactions: Transaction[];
 }
 
 export interface TransactionWithBalance extends Transaction {
@@ -53,9 +70,25 @@ export interface CustomerWithStats {
 	name: string;
 	preferred_channel: string;
 	notes: string;
+	phone: string; // No. HP / WhatsApp
+	address: string;
+	area: string; // Area / kompleks / kos
+	account_name: string; // Name shown in bank / e-wallet mutasi
 	tx_count: number;
 	total_amount: number;
+	year_amount: number; // current calendar year
+	month_amount: number; // current calendar month
+	first_date: string | null;
 	last_date: string | null;
+}
+
+export interface CustomerDetailResponse {
+	customer: CustomerWithStats;
+	years: { year: string; count: number; amount: number }[];
+	months: { month: string; count: number; amount: number }[]; // 12 entries when a year is selected
+	filter: { year: string; month: string };
+	period: { count: number; amount: number; by_channel: { label: string; count: number; amount: number }[] };
+	transactions: Transaction[];
 }
 
 export interface CatalogItemWithStats {
@@ -137,6 +170,14 @@ export interface BackupPayload {
 		expense_categories: string[];
 	};
 	transactions: Omit<Transaction, 'id'>[];
-	customers: { name: string; preferred_channel: string; notes: string }[];
+	customers: {
+		name: string;
+		preferred_channel: string;
+		notes: string;
+		phone?: string;
+		address?: string;
+		area?: string;
+		account_name?: string;
+	}[];
 	items: { name: string; category: string; last_price: number }[];
 }

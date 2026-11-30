@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { appStore } from '$lib/stores.svelte';
-	import type { CatalogItemWithStats, CustomerWithStats, Transaction } from '$lib/types';
+	import CustomerFormModal from '$lib/components/CustomerFormModal.svelte';
+	import type { CatalogItemWithStats, CustomerWithStats } from '$lib/types';
 	import {
 		formatDateShort,
 		formatInputNumber,
@@ -17,7 +18,10 @@
 		Pencil,
 		Trash2,
 		X,
-		History
+		ChevronRight,
+		ArrowUpDown,
+		MapPin,
+		Phone
 	} from 'lucide-svelte';
 
 	let activeTab = $state<'customers' | 'items'>('customers');
@@ -26,19 +30,44 @@
 	// Add/Edit Customer Modal
 	let custModalOpen = $state(false);
 	let editingCust = $state<CustomerWithStats | null>(null);
-	let custName = $state('');
-	let custChannel = $state('BCA');
-	let custNotes = $state('');
+
+	type SortKey = 'total' | 'year' | 'month' | 'recent' | 'name';
+	const SORT_OPTIONS: { value: SortKey; label: string }[] = [
+		{ value: 'total', label: 'Belanja terbanyak (semua)' },
+		{ value: 'year', label: 'Belanja terbanyak tahun ini' },
+		{ value: 'month', label: 'Belanja terbanyak bulan ini' },
+		{ value: 'recent', label: 'Transaksi terakhir' },
+		{ value: 'name', label: 'Nama (A–Z)' }
+	];
+	const SORT_STORAGE_KEY = 'wp_customer_sort';
+	let sortBy = $state<SortKey>('total');
+	$effect(() => {
+		try {
+			const saved = localStorage.getItem(SORT_STORAGE_KEY) as SortKey | null;
+			if (saved && SORT_OPTIONS.some((o) => o.value === saved)) sortBy = saved;
+		} catch {
+			// storage unavailable
+		}
+	});
+	function setSort(v: SortKey) {
+		sortBy = v;
+		try {
+			localStorage.setItem(SORT_STORAGE_KEY, v);
+		} catch {
+			// storage unavailable
+		}
+	}
+
+	function metric(c: CustomerWithStats): { label: string; amount: number } {
+		if (sortBy === 'year') return { label: 'Tahun ini', amount: c.year_amount };
+		if (sortBy === 'month') return { label: 'Bulan ini', amount: c.month_amount };
+		return { label: 'Total', amount: c.total_amount };
+	}
 
 	// Merge Customer Modal
 	let mergeModalOpen = $state(false);
 	let mergeSourceId = $state<number>(0);
 	let mergeTargetId = $state<number>(0);
-
-	// Customer History Drawer
-	let historyCust = $state<CustomerWithStats | null>(null);
-	let historyTxs = $state<Transaction[]>([]);
-	let loadingHistory = $state(false);
 
 	// Add/Edit Item Modal
 	let itemModalOpen = $state(false);
@@ -51,10 +80,24 @@
 
 	let filteredCustomers = $derived.by(() => {
 		const q = search.trim().toLowerCase();
-		if (!q) return appStore.customers;
-		return appStore.customers.filter(
-			(c) => c.name.toLowerCase().includes(q) || c.preferred_channel.toLowerCase().includes(q)
-		);
+		const list = q
+			? appStore.customers.filter((c) =>
+					[c.name, c.preferred_channel, c.area, c.account_name, c.phone]
+						.join(' ')
+						.toLowerCase()
+						.includes(q)
+				)
+			: [...appStore.customers];
+		const byName = (a: CustomerWithStats, b: CustomerWithStats) =>
+			a.name.localeCompare(b.name, 'id', { sensitivity: 'base' });
+		const sorters: Record<SortKey, (a: CustomerWithStats, b: CustomerWithStats) => number> = {
+			total: (a, b) => b.total_amount - a.total_amount || byName(a, b),
+			year: (a, b) => b.year_amount - a.year_amount || b.total_amount - a.total_amount || byName(a, b),
+			month: (a, b) => b.month_amount - a.month_amount || b.total_amount - a.total_amount || byName(a, b),
+			recent: (a, b) => (b.last_date || '').localeCompare(a.last_date || '') || byName(a, b),
+			name: byName
+		};
+		return list.sort(sorters[sortBy]);
 	});
 
 	let filteredItems = $derived.by(() => {
@@ -67,46 +110,12 @@
 
 	function openAddCustomer() {
 		editingCust = null;
-		custName = '';
-		custChannel = appStore.settings.payment_channels[0] || 'BCA';
-		custNotes = '';
 		custModalOpen = true;
 	}
 
 	function openEditCustomer(c: CustomerWithStats) {
 		editingCust = c;
-		custName = c.name;
-		custChannel = c.preferred_channel || 'BCA';
-		custNotes = c.notes || '';
 		custModalOpen = true;
-	}
-
-	async function saveCustomer() {
-		if (!custName.trim()) return;
-		busy = true;
-		try {
-			const url = editingCust ? `/api/customers/${editingCust.id}` : '/api/customers';
-			const res = await fetch(url, {
-				method: editingCust ? 'PUT' : 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					name: custName.trim(),
-					preferred_channel: custChannel,
-					notes: custNotes.trim()
-				})
-			});
-			const data = await res.json();
-			if (!res.ok) {
-				appStore.notify(data.error || 'Gagal menyimpan pelanggan', 'error');
-				return;
-			}
-			appStore.notify(editingCust ? 'Data pelanggan diperbarui' : 'Pelanggan ditambahkan');
-			custModalOpen = false;
-			await appStore.reloadMaster();
-			appStore.triggerRefresh();
-		} finally {
-			busy = false;
-		}
 	}
 
 	async function removeCustomer(c: CustomerWithStats) {
@@ -115,21 +124,6 @@
 		if (res.ok) {
 			appStore.notify('Pelanggan dihapus dari daftar', 'info');
 			await appStore.reloadMaster();
-		}
-	}
-
-	async function openHistory(c: CustomerWithStats) {
-		historyCust = c;
-		loadingHistory = true;
-		historyTxs = [];
-		try {
-			const res = await fetch(`/api/customers/${c.id}`);
-			if (res.ok) {
-				const data = await res.json();
-				historyTxs = data.transactions || [];
-			}
-		} finally {
-			loadingHistory = false;
 		}
 	}
 
@@ -265,6 +259,21 @@
 		</div>
 
 		{#if activeTab === 'customers'}
+			<div class="relative sm:w-64">
+				<ArrowUpDown class="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+				<label for="cust-sort" class="sr-only">Urutkan pelanggan</label>
+				<select
+					id="cust-sort"
+					value={sortBy}
+					onchange={(e) => setSort(e.currentTarget.value as SortKey)}
+					class="w-full appearance-none rounded-xl bg-white border border-stone-200 pl-10 pr-8 py-2.5 text-sm font-semibold text-stone-800 focus:border-teal-600 focus:outline-none cursor-pointer"
+				>
+					{#each SORT_OPTIONS as o}
+						<option value={o.value}>{o.label}</option>
+					{/each}
+				</select>
+				<ChevronRight class="w-4 h-4 text-stone-400 absolute right-3 top-1/2 -translate-y-1/2 rotate-90 pointer-events-none" />
+			</div>
 			<div class="flex gap-2">
 				{#if appStore.customers.length >= 2}
 					<button
@@ -309,44 +318,55 @@
 			</div>
 		{:else}
 			<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-				{#each filteredCustomers as c (c.id)}
-					<div class="bg-white rounded-2xl border border-stone-200/80 p-4 shadow-2xs flex flex-col justify-between gap-3">
-						<div class="flex items-start justify-between gap-2">
-							<div class="min-w-0">
-								<h3 class="font-bold text-stone-900 truncate">{c.name}</h3>
-								<div class="flex items-center gap-1.5 mt-1">
-									<span class="text-[10px] font-bold px-2 py-0.5 rounded-md border {getChannelBadgeStyle(c.preferred_channel, 'IN')}">
-										{c.preferred_channel}
-									</span>
-									<span class="text-[11px] text-stone-400">
-										{c.tx_count} transaksi
-									</span>
-								</div>
-								{#if c.notes}
-									<p class="text-xs text-stone-500 mt-1.5 truncate">{c.notes}</p>
+				{#each filteredCustomers as c, i (c.id)}
+					{@const m = metric(c)}
+					<div class="bg-white rounded-2xl border border-stone-200/80 shadow-2xs flex flex-col hover:border-teal-300 transition">
+						<a href="/master/pelanggan/{c.id}" class="p-4 flex items-start justify-between gap-3 flex-1">
+							<div class="min-w-0 flex gap-3">
+								{#if sortBy !== 'name' && sortBy !== 'recent'}
+									<span class="w-6 shrink-0 text-xs font-bold text-stone-400 tabular-nums pt-0.5">#{i + 1}</span>
 								{/if}
+								<div class="min-w-0">
+									<h3 class="font-bold text-stone-900 truncate">{c.name}</h3>
+									<div class="flex items-center gap-1.5 mt-1 flex-wrap">
+										<span class="text-[10px] font-bold px-2 py-0.5 rounded-md border {getChannelBadgeStyle(c.preferred_channel, 'IN')}">
+											{c.preferred_channel}
+										</span>
+										<span class="text-[11px] text-stone-400">{c.tx_count} transaksi</span>
+									</div>
+									{#if c.area || c.phone}
+										<div class="flex items-center gap-2.5 mt-1.5 text-[11px] text-stone-500 min-w-0">
+											{#if c.area}
+												<span class="inline-flex items-center gap-1 truncate"><MapPin class="w-3 h-3 shrink-0" />{c.area}</span>
+											{/if}
+											{#if c.phone}
+												<span class="inline-flex items-center gap-1 shrink-0"><Phone class="w-3 h-3" />{c.phone}</span>
+											{/if}
+										</div>
+									{/if}
+								</div>
 							</div>
 							<div class="text-right shrink-0">
-								<div class="text-sm font-bold text-emerald-700 tabular-nums">
-									{formatRupiah(c.total_amount)}
+								<div class="text-[10px] text-stone-400">{m.label}</div>
+								<div class="text-sm font-bold tabular-nums {m.amount > 0 ? 'text-emerald-700' : 'text-stone-400'}">
+									{formatRupiah(m.amount)}
 								</div>
 								{#if c.last_date}
-									<div class="text-[10px] text-stone-400 mt-0.5">
+									<div class="text-[10px] mt-0.5 {sortBy === 'recent' ? 'text-teal-700 font-semibold' : 'text-stone-400'}">
 										Terakhir {formatDateShort(c.last_date)}
 									</div>
 								{/if}
 							</div>
-						</div>
+						</a>
 
-						<div class="pt-2.5 border-t border-stone-100 flex items-center justify-between">
-							<button
-								type="button"
-								onclick={() => openHistory(c)}
-								class="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center gap-1 cursor-pointer"
+						<div class="px-4 py-2 border-t border-stone-100 flex items-center justify-between">
+							<a
+								href="/master/pelanggan/{c.id}"
+								class="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center gap-0.5"
 							>
-								<History class="w-3.5 h-3.5" />
-								Riwayat
-							</button>
+								Detail & Riwayat
+								<ChevronRight class="w-3.5 h-3.5" />
+							</a>
 							<div class="flex items-center gap-1">
 								<button
 									type="button"
@@ -426,61 +446,7 @@
 
 <!-- Add/Edit Customer Modal -->
 {#if custModalOpen}
-	<div class="fixed inset-0 z-50 bg-stone-950/45 flex items-center justify-center p-4">
-		<div class="bg-white rounded-3xl w-full max-w-md p-5 shadow-xl border border-stone-200 space-y-4">
-			<div class="flex items-center justify-between">
-				<h2 class="font-bold text-stone-900">
-					{editingCust ? 'Edit Pelanggan' : 'Tambah Pelanggan'}
-				</h2>
-				<button type="button" onclick={() => (custModalOpen = false)} class="p-1.5 rounded-full hover:bg-stone-100 cursor-pointer">
-					<X class="w-4 h-4" />
-				</button>
-			</div>
-
-			<form onsubmit={(e) => { e.preventDefault(); saveCustomer(); }} class="space-y-3.5">
-				<div>
-					<label for="c-name" class="block text-xs font-semibold text-stone-600 mb-1">Nama Pelanggan</label>
-					<input
-						id="c-name"
-						type="text"
-						bind:value={custName}
-						required
-						placeholder="Contoh: Maria Ibu"
-						class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:border-teal-600 focus:outline-none"
-					/>
-				</div>
-				<div>
-					<label for="c-ch" class="block text-xs font-semibold text-stone-600 mb-1">Metode Favorit</label>
-					<select
-						id="c-ch"
-						bind:value={custChannel}
-						class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:border-teal-600 focus:outline-none"
-					>
-						{#each appStore.settings.payment_channels as ch}
-							<option value={ch}>{ch}</option>
-						{/each}
-					</select>
-				</div>
-				<div>
-					<label for="c-notes" class="block text-xs font-semibold text-stone-600 mb-1">Catatan (opsional)</label>
-					<input
-						id="c-notes"
-						type="text"
-						bind:value={custNotes}
-						placeholder="Alamat / keterangan singkat..."
-						class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm focus:bg-white focus:border-teal-600 focus:outline-none"
-					/>
-				</div>
-				<button
-					type="submit"
-					disabled={busy}
-					class="w-full py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-sm cursor-pointer"
-				>
-					{busy ? 'Menyimpan...' : 'Simpan'}
-				</button>
-			</form>
-		</div>
-	</div>
+	<CustomerFormModal customer={editingCust} onclose={() => (custModalOpen = false)} />
 {/if}
 
 <!-- Merge Customers Modal -->
@@ -523,51 +489,6 @@
 				>
 					{busy ? 'Menggabungkan...' : 'Gabungkan Sekarang'}
 				</button>
-			</div>
-		</div>
-	</div>
-{/if}
-
-<!-- Customer History Modal -->
-{#if historyCust}
-	<div class="fixed inset-0 z-50 bg-stone-950/45 flex items-end sm:items-center justify-center sm:p-4">
-		<div class="bg-white rounded-t-3xl sm:rounded-3xl w-full sm:max-w-md max-h-[82vh] flex flex-col overflow-hidden shadow-2xl border border-stone-200">
-			<div class="p-5 border-b border-stone-100 flex items-center justify-between">
-				<div>
-					<h2 class="font-bold text-stone-900">{historyCust.name}</h2>
-					<p class="text-xs text-stone-500">
-						Total {formatRupiah(historyCust.total_amount)} · {historyCust.tx_count} transaksi
-					</p>
-				</div>
-				<button type="button" onclick={() => (historyCust = null)} class="p-1.5 rounded-full hover:bg-stone-100 cursor-pointer">
-					<X class="w-5 h-5" />
-				</button>
-			</div>
-			<div class="p-4 overflow-y-auto divide-y divide-stone-100">
-				{#if loadingHistory}
-					<p class="text-xs text-stone-400 text-center py-8">Memuat riwayat...</p>
-				{:else if historyTxs.length === 0}
-					<p class="text-xs text-stone-400 text-center py-8">Belum ada transaksi tercatat</p>
-				{:else}
-					{#each historyTxs as tx (tx.id)}
-						<div class="py-2.5 flex items-center justify-between">
-							<div>
-								<div class="text-xs font-semibold text-stone-800">{formatDateShort(tx.date)}</div>
-								<div class="flex items-center gap-1.5 mt-0.5">
-									<span class="text-[10px] font-bold px-1.5 py-0.2 rounded border {getChannelBadgeStyle(tx.channel, 'IN')}">
-										{tx.channel}
-									</span>
-									{#if tx.notes}
-										<span class="text-[11px] text-stone-400">{tx.notes}</span>
-									{/if}
-								</div>
-							</div>
-							<div class="text-sm font-bold text-emerald-700 tabular-nums">
-								{formatRupiah(tx.amount)}
-							</div>
-						</div>
-					{/each}
-				{/if}
 			</div>
 		</div>
 	</div>

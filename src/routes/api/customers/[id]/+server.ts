@@ -1,14 +1,18 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { deleteCustomer, getCustomerTransactions, updateCustomer } from '$lib/server/db';
+import { deleteCustomer, getCustomerDetail, updateCustomer } from '$lib/server/db';
 
-export const GET: RequestHandler = ({ params }) => {
+/** GET ?year=YYYY&month=MM — profile, stats and filtered transaction history */
+export const GET: RequestHandler = ({ params, url }) => {
 	const id = Number(params.id);
 	if (!Number.isInteger(id) || id <= 0) {
 		return json({ error: 'ID pelanggan tidak valid' }, { status: 400 });
 	}
-	const result = getCustomerTransactions(id);
-	if (!result.customer) {
+	const result = getCustomerDetail(id, {
+		year: url.searchParams.get('year') || '',
+		month: url.searchParams.get('month') || ''
+	});
+	if (!result) {
 		return json({ error: 'Pelanggan tidak ditemukan' }, { status: 404 });
 	}
 	return json(result);
@@ -24,7 +28,11 @@ export const PUT: RequestHandler = async ({ params, request }) => {
 		const updated = updateCustomer(id, {
 			name: body?.name,
 			preferred_channel: body?.preferred_channel,
-			notes: body?.notes
+			notes: body?.notes,
+			phone: body?.phone,
+			address: body?.address,
+			area: body?.area,
+			account_name: body?.account_name
 		});
 		if (!updated) {
 			return json({ error: 'Pelanggan tidak ditemukan' }, { status: 404 });

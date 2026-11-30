@@ -6,6 +6,7 @@ import type {
 	BackupPayload,
 	BreakdownItem,
 	CatalogItemWithStats,
+	CustomerDetailResponse,
 	CustomerWithStats,
 	DailyCashflowRow,
 	MonthLedgerResponse,
@@ -13,6 +14,8 @@ import type {
 	ReportResponse,
 	TopCustomerRow,
 	Transaction,
+	TransferCheckChannel,
+	TransferCheckResponse,
 	TransactionType,
 	TransactionWithBalance,
 	YearlyMonthRow
@@ -90,6 +93,20 @@ export function getDb(): DatabaseSync {
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);
 	`);
+
+	// Migration: customer profile fields
+	const custCols = db.prepare('PRAGMA table_info(customers)').all() as { name: string }[];
+	for (const col of ['phone', 'address', 'area', 'account_name']) {
+		if (!custCols.some((c) => c.name === col)) {
+			db.exec(`ALTER TABLE customers ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+		}
+	}
+
+	// Migration: transfer check status (NULL = not yet checked against bank/e-wallet)
+	const txCols = db.prepare('PRAGMA table_info(transactions)').all() as { name: string }[];
+	if (!txCols.some((c) => c.name === 'checked_at')) {
+		db.exec('ALTER TABLE transactions ADD COLUMN checked_at TEXT DEFAULT NULL');
+	}
 
 	const insertDefault = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
 	insertDefault.run('shop_name', 'Warung Prana');
@@ -220,7 +237,7 @@ export function getMonthLedger(
 
 	const rows = db
 		.prepare(
-			`SELECT id, date, type, channel, category, description, customer_name, amount, notes, created_at, updated_at
+			`SELECT id, date, type, channel, category, description, customer_name, amount, notes, checked_at, created_at, updated_at
 			 FROM transactions
 			 WHERE date >= ? AND date < ?
 			 ORDER BY date ASC, id ASC`
@@ -527,111 +544,282 @@ export function importTransactions(
 	}
 }
 
+function monthRange(month: string): [string, string] {
+	const [y, m] = month.split('-').map(Number);
+	const next = new Date(y, m, 1);
+	return [`${month}-01`, `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-01`];
+}
+
+/**
+ * Transfers to verify against the real bank / e-wallet history for one month.
+ * kind 'IN' = incoming payments (all IN channels), 'PAYOUT' = cash withdrawals.
+ */
+export function getTransferCheck(
+	month: string,
+	filters: { kind?: string; channel?: string; status?: string; search?: string } = {}
+): TransferCheckResponse {
+	const db = getDb();
+	const [startDate, endDate] = monthRange(month);
+	const kind: 'IN' | 'PAYOUT' = filters.kind === 'PAYOUT' ? 'PAYOUT' : 'IN';
+
+	const rows = db
+		.prepare(
+			`SELECT id, date, type, channel, category, description, customer_name, amount, notes, checked_at, created_at, updated_at
+			 FROM transactions
+			 WHERE date >= ? AND date < ?
+			   AND ${kind === 'IN' ? "type = 'IN'" : "type = 'OUT' AND UPPER(channel) = 'PAYOUT'"}
+			 ORDER BY date ASC, id ASC`
+		)
+		.all(startDate, endDate) as unknown as Transaction[];
+
+	const byChannel = new Map<string, TransferCheckChannel>();
+	for (const tx of rows) {
+		const c = byChannel.get(tx.channel) || {
+			channel: tx.channel,
+			count: 0,
+			amount: 0,
+			checked_count: 0,
+			checked_amount: 0
+		};
+		c.count++;
+		c.amount += tx.amount;
+		if (tx.checked_at) {
+			c.checked_count++;
+			c.checked_amount += tx.amount;
+		}
+		byChannel.set(tx.channel, c);
+	}
+
+	const channel = (filters.channel || '').toUpperCase();
+	const status = filters.status || 'all';
+	const q = (filters.search || '').trim().toLowerCase();
+	const transactions = rows.filter((tx) => {
+		if (channel && channel !== 'ALL' && tx.channel.toUpperCase() !== channel) return false;
+		if (status === 'checked' && !tx.checked_at) return false;
+		if (status === 'unchecked' && tx.checked_at) return false;
+		if (q) {
+			const hay = `${tx.customer_name} ${tx.description} ${tx.notes} ${tx.amount}`.toLowerCase();
+			if (!hay.includes(q)) return false;
+		}
+		return true;
+	});
+
+	const channels = [...byChannel.values()].sort((a, b) => b.amount - a.amount);
+	return {
+		month,
+		kind,
+		channels,
+		totals: channels.reduce(
+			(t, c) => ({
+				count: t.count + c.count,
+				amount: t.amount + c.amount,
+				checked_count: t.checked_count + c.checked_count,
+				checked_amount: t.checked_amount + c.checked_amount
+			}),
+			{ count: 0, amount: 0, checked_count: 0, checked_amount: 0 }
+		),
+		transactions
+	};
+}
+
+export function setTransactionsChecked(ids: number[], checked: boolean): number {
+	const clean = [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+	if (clean.length === 0) return 0;
+	const db = getDb();
+	const stmt = db.prepare('UPDATE transactions SET checked_at = ? WHERE id = ?');
+	const value = checked ? new Date().toISOString() : null;
+	let changed = 0;
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		for (const id of clean) changed += Number(stmt.run(value, id).changes);
+		db.exec('COMMIT');
+	} catch (err) {
+		db.exec('ROLLBACK');
+		throw err;
+	}
+	return changed;
+}
+
 export function deleteTransaction(id: number): boolean {
 	const db = getDb();
 	const res = db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
 	return Number(res.changes) > 0;
 }
 
+export const CUSTOMER_PROFILE_FIELDS = ['phone', 'address', 'area', 'account_name'] as const;
+type ProfileInput = Partial<
+	Record<(typeof CUSTOMER_PROFILE_FIELDS)[number] | 'notes' | 'preferred_channel' | 'name', string>
+>;
+
+function localDateParts() {
+	const now = new Date();
+	const y = now.getFullYear();
+	const m = String(now.getMonth() + 1).padStart(2, '0');
+	return { yearStart: `${y}-01-01`, monthStart: `${y}-${m}-01` };
+}
+
+const CUSTOMER_STATS_SELECT = `
+	c.id, c.name, c.preferred_channel, c.notes, c.phone, c.address, c.area, c.account_name,
+	COUNT(t.id) AS tx_count,
+	COALESCE(SUM(t.amount), 0) AS total_amount,
+	COALESCE(SUM(CASE WHEN t.date >= ? THEN t.amount ELSE 0 END), 0) AS year_amount,
+	COALESCE(SUM(CASE WHEN t.date >= ? THEN t.amount ELSE 0 END), 0) AS month_amount,
+	MIN(t.date) AS first_date,
+	MAX(t.date) AS last_date`;
+
+function toCustomerStats(r: CustomerWithStats): CustomerWithStats {
+	return {
+		...r,
+		phone: r.phone || '',
+		address: r.address || '',
+		area: r.area || '',
+		account_name: r.account_name || '',
+		tx_count: Number(r.tx_count || 0),
+		total_amount: Number(r.total_amount || 0),
+		year_amount: Number(r.year_amount || 0),
+		month_amount: Number(r.month_amount || 0)
+	};
+}
+
 export function listCustomers(search = ''): CustomerWithStats[] {
 	const db = getDb();
 	const q = `%${search.trim().toLowerCase()}%`;
+	const { yearStart, monthStart } = localDateParts();
 	const rows = db
 		.prepare(
-			`SELECT
-				c.id,
-				c.name,
-				c.preferred_channel,
-				c.notes,
-				COUNT(t.id) AS tx_count,
-				COALESCE(SUM(t.amount), 0) AS total_amount,
-				MAX(t.date) AS last_date
+			`SELECT ${CUSTOMER_STATS_SELECT}
 			 FROM customers c
 			 LEFT JOIN transactions t
 			   ON t.type = 'IN' AND LOWER(t.customer_name) = LOWER(c.name)
-			 WHERE LOWER(c.name) LIKE ?
+			 WHERE LOWER(c.name) LIKE ? OR LOWER(c.area) LIKE ? OR LOWER(c.account_name) LIKE ? OR c.phone LIKE ?
 			 GROUP BY c.id
 			 ORDER BY tx_count DESC, total_amount DESC, c.name ASC`
 		)
-		.all(q) as unknown as CustomerWithStats[];
-
-	return rows.map((r) => ({
-		...r,
-		tx_count: Number(r.tx_count || 0),
-		total_amount: Number(r.total_amount || 0)
-	}));
+		.all(yearStart, monthStart, q, q, q, q) as unknown as CustomerWithStats[];
+	return rows.map(toCustomerStats);
 }
 
-export function getCustomerTransactions(customerId: number): {
-	customer: CustomerWithStats | null;
-	transactions: Transaction[];
-} {
+function getCustomerWithStats(customerId: number): CustomerWithStats | null {
 	const db = getDb();
-	const customer = db
+	const { yearStart, monthStart } = localDateParts();
+	const row = db
 		.prepare(
-			`SELECT
-				c.id, c.name, c.preferred_channel, c.notes,
-				COUNT(t.id) AS tx_count,
-				COALESCE(SUM(t.amount), 0) AS total_amount,
-				MAX(t.date) AS last_date
+			`SELECT ${CUSTOMER_STATS_SELECT}
 			 FROM customers c
 			 LEFT JOIN transactions t ON t.type = 'IN' AND LOWER(t.customer_name) = LOWER(c.name)
 			 WHERE c.id = ?
 			 GROUP BY c.id`
 		)
-		.get(customerId) as unknown as CustomerWithStats | undefined;
+		.get(yearStart, monthStart, customerId) as unknown as CustomerWithStats | undefined;
+	return row ? toCustomerStats(row) : null;
+}
 
-	if (!customer) return { customer: null, transactions: [] };
+/** Customer profile + stats + transaction history, optionally filtered by year (YYYY) and month (MM). */
+export function getCustomerDetail(
+	customerId: number,
+	filter: { year?: string; month?: string } = {}
+): CustomerDetailResponse | null {
+	const db = getDb();
+	const customer = getCustomerWithStats(customerId);
+	if (!customer) return null;
 
+	const years = (
+		db
+			.prepare(
+				`SELECT substr(date, 1, 4) AS year, COUNT(*) AS count, SUM(amount) AS amount
+				 FROM transactions
+				 WHERE type = 'IN' AND LOWER(customer_name) = LOWER(?)
+				 GROUP BY year ORDER BY year DESC`
+			)
+			.all(customer.name) as { year: string; count: number; amount: number }[]
+	).map((r) => ({ year: r.year, count: Number(r.count), amount: Number(r.amount) }));
+
+	const year = /^\d{4}$/.test(filter.year || '') ? filter.year! : '';
+	const month = year && /^(0[1-9]|1[0-2])$/.test(filter.month || '') ? filter.month! : '';
+
+	let months: { month: string; count: number; amount: number }[] = [];
+	if (year) {
+		const rows = db
+			.prepare(
+				`SELECT substr(date, 6, 2) AS month, COUNT(*) AS count, SUM(amount) AS amount
+				 FROM transactions
+				 WHERE type = 'IN' AND LOWER(customer_name) = LOWER(?) AND substr(date, 1, 4) = ?
+				 GROUP BY month`
+			)
+			.all(customer.name, year) as { month: string; count: number; amount: number }[];
+		const map = new Map(rows.map((r) => [r.month, r]));
+		months = Array.from({ length: 12 }, (_, i) => {
+			const mm = String(i + 1).padStart(2, '0');
+			const r = map.get(mm);
+			return { month: mm, count: Number(r?.count || 0), amount: Number(r?.amount || 0) };
+		});
+	}
+
+	const prefix = month ? `${year}-${month}` : year;
 	const transactions = db
 		.prepare(
 			`SELECT * FROM transactions
-			 WHERE type = 'IN' AND LOWER(customer_name) = LOWER(?)
-			 ORDER BY date DESC, id DESC
-			 LIMIT 100`
+			 WHERE type = 'IN' AND LOWER(customer_name) = LOWER(?) AND date LIKE ?
+			 ORDER BY date DESC, id DESC`
 		)
-		.all(customer.name) as unknown as Transaction[];
+		.all(customer.name, `${prefix}%`) as unknown as Transaction[];
+
+	const channelMap = new Map<string, { count: number; amount: number }>();
+	for (const tx of transactions) {
+		const c = channelMap.get(tx.channel) || { count: 0, amount: 0 };
+		c.count++;
+		c.amount += tx.amount;
+		channelMap.set(tx.channel, c);
+	}
 
 	return {
-		customer: {
-			...customer,
-			tx_count: Number(customer.tx_count || 0),
-			total_amount: Number(customer.total_amount || 0)
+		customer,
+		years,
+		months,
+		filter: { year, month },
+		period: {
+			count: transactions.length,
+			amount: transactions.reduce((s, t) => s + t.amount, 0),
+			by_channel: [...channelMap.entries()]
+				.map(([label, v]) => ({ label, ...v }))
+				.sort((a, b) => b.amount - a.amount)
 		},
 		transactions
 	};
 }
 
-export function createCustomer(input: {
-	name: string;
-	preferred_channel?: string;
-	notes?: string;
-}): CustomerWithStats {
+function cleanProfile(input: ProfileInput) {
+	const out: Partial<Record<(typeof CUSTOMER_PROFILE_FIELDS)[number], string>> = {};
+	for (const f of CUSTOMER_PROFILE_FIELDS) {
+		if (input[f] !== undefined) {
+			out[f] =
+				f === 'address'
+					? String(input[f]).trim().slice(0, 500)
+					: normalizeName(String(input[f])).slice(0, 200);
+		}
+	}
+	return out;
+}
+
+export function createCustomer(input: ProfileInput & { name: string }): CustomerWithStats {
 	const db = getDb();
 	const name = normalizeName(input.name);
 	if (!name) throw new Error('Nama pelanggan wajib diisi');
 	const preferred = normalizeName(input.preferred_channel || 'BCA') || 'BCA';
 	const notes = normalizeName(input.notes || '');
+	const p = cleanProfile(input);
 
 	const res = db
-		.prepare('INSERT INTO customers (name, preferred_channel, notes) VALUES (?, ?, ?)')
-		.run(name, preferred, notes);
+		.prepare(
+			`INSERT INTO customers (name, preferred_channel, notes, phone, address, area, account_name)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(name, preferred, notes, p.phone || '', p.address || '', p.area || '', p.account_name || '');
 
-	return {
-		id: Number(res.lastInsertRowid),
-		name,
-		preferred_channel: preferred,
-		notes,
-		tx_count: 0,
-		total_amount: 0,
-		last_date: null
-	};
+	return getCustomerWithStats(Number(res.lastInsertRowid))!;
 }
 
-export function updateCustomer(
-	id: number,
-	input: { name?: string; preferred_channel?: string; notes?: string }
-): CustomerWithStats | null {
+export function updateCustomer(id: number, input: ProfileInput): CustomerWithStats | null {
 	const db = getDb();
 	const old = db.prepare('SELECT * FROM customers WHERE id = ?').get(id) as
 		| { id: number; name: string; preferred_channel: string; notes: string }
@@ -645,6 +833,7 @@ export function updateCustomer(
 			? normalizeName(input.preferred_channel) || 'BCA'
 			: old.preferred_channel;
 	const newNotes = input.notes !== undefined ? normalizeName(input.notes) : old.notes;
+	const p = cleanProfile(input);
 
 	db.exec('BEGIN IMMEDIATE');
 	try {
@@ -654,7 +843,11 @@ export function updateCustomer(
 			newNotes,
 			id
 		);
-		if (old.name.toLowerCase() !== newName.toLowerCase() || old.name !== newName) {
+		for (const [field, value] of Object.entries(p)) {
+			// field comes from the fixed CUSTOMER_PROFILE_FIELDS list, safe to interpolate
+			db.prepare(`UPDATE customers SET ${field} = ? WHERE id = ?`).run(value, id);
+		}
+		if (old.name !== newName) {
 			db.prepare(
 				`UPDATE transactions
 				 SET customer_name = ?, description = CASE WHEN LOWER(description) = LOWER(?) THEN ? ELSE description END
@@ -667,8 +860,7 @@ export function updateCustomer(
 		throw err;
 	}
 
-	const list = listCustomers('');
-	return list.find((c) => c.id === id) || null;
+	return getCustomerWithStats(id);
 }
 
 export function deleteCustomer(id: number): boolean {
@@ -699,6 +891,12 @@ export function mergeCustomers(sourceId: number, targetId: number): { updatedTra
 			)
 			.run(target.name, source.name, target.name, source.name);
 
+		// Keep profile details from the duplicate when the main record has none
+		for (const f of ['phone', 'address', 'area', 'account_name', 'notes']) {
+			db.prepare(
+				`UPDATE customers SET ${f} = (SELECT ${f} FROM customers WHERE id = ?) WHERE id = ? AND ${f} = ''`
+			).run(sourceId, targetId);
+		}
 		db.prepare('DELETE FROM customers WHERE id = ?').run(sourceId);
 		db.exec('COMMIT');
 		return { updatedTransactions: Number(upd.changes || 0) };
@@ -1052,13 +1250,15 @@ export function exportBackup(): BackupPayload {
 	const settings = getSettings();
 	const transactions = db
 		.prepare(
-			`SELECT date, type, channel, category, description, customer_name, amount, notes, created_at, updated_at
+			`SELECT date, type, channel, category, description, customer_name, amount, notes, checked_at, created_at, updated_at
 			 FROM transactions ORDER BY date ASC, id ASC`
 		)
 		.all() as unknown as Omit<Transaction, 'id'>[];
 	const customers = db
-		.prepare('SELECT name, preferred_channel, notes FROM customers ORDER BY name ASC')
-		.all() as { name: string; preferred_channel: string; notes: string }[];
+		.prepare(
+			'SELECT name, preferred_channel, notes, phone, address, area, account_name FROM customers ORDER BY name ASC'
+		)
+		.all() as BackupPayload['customers'];
 	const items = db
 		.prepare('SELECT name, category, last_price FROM items ORDER BY name ASC')
 		.all() as { name: string; category: string; last_price: number }[];
@@ -1111,13 +1311,22 @@ export function restoreBackup(payload: BackupPayload): {
 		}
 
 		const insCust = db.prepare(
-			'INSERT OR IGNORE INTO customers (name, preferred_channel, notes) VALUES (?, ?, ?)'
+			`INSERT OR IGNORE INTO customers (name, preferred_channel, notes, phone, address, area, account_name)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`
 		);
 		let custCount = 0;
 		for (const c of payload.customers || []) {
 			const name = normalizeName(c.name || '');
 			if (!name) continue;
-			insCust.run(name, normalizeName(c.preferred_channel || 'BCA') || 'BCA', normalizeName(c.notes || ''));
+			insCust.run(
+				name,
+				normalizeName(c.preferred_channel || 'BCA') || 'BCA',
+				normalizeName(c.notes || ''),
+				normalizeName(c.phone || ''),
+				(c.address || '').trim(),
+				normalizeName(c.area || ''),
+				normalizeName(c.account_name || '')
+			);
 			custCount++;
 		}
 
@@ -1137,8 +1346,8 @@ export function restoreBackup(payload: BackupPayload): {
 		}
 
 		const insTx = db.prepare(
-			`INSERT INTO transactions (date, type, channel, category, description, customer_name, amount, notes, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			`INSERT INTO transactions (date, type, channel, category, description, customer_name, amount, notes, checked_at, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		);
 		let txCount = 0;
 		const now = new Date().toISOString();
@@ -1155,6 +1364,7 @@ export function restoreBackup(payload: BackupPayload): {
 				normalizeName(tx.customer_name || ''),
 				amount,
 				normalizeName(tx.notes || ''),
+				tx.checked_at || null,
 				tx.created_at || now,
 				tx.updated_at || now
 			);
