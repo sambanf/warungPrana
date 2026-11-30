@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { appStore } from '$lib/stores.svelte';
 	import CustomerFormModal from '$lib/components/CustomerFormModal.svelte';
+	import CustomerPicker from '$lib/components/CustomerPicker.svelte';
 	import type { CatalogItemWithStats, CustomerWithStats } from '$lib/types';
 	import {
 		formatDateShort,
@@ -452,7 +453,7 @@
 <!-- Merge Customers Modal -->
 {#if mergeModalOpen}
 	<div class="fixed inset-0 z-50 bg-stone-950/45 flex items-center justify-center p-4">
-		<div class="bg-white rounded-3xl w-full max-w-md p-5 shadow-xl border border-stone-200 space-y-4">
+		<div class="bg-white rounded-3xl w-full max-w-md max-h-[92vh] overflow-y-auto p-5 shadow-xl border border-stone-200 space-y-4">
 			<div class="flex items-center justify-between">
 				<h2 class="font-bold text-stone-900">Gabungkan Nama Duplikat</h2>
 				<button type="button" onclick={() => (mergeModalOpen = false)} class="p-1.5 rounded-full hover:bg-stone-100 cursor-pointer">
@@ -463,24 +464,21 @@
 				Semua transaksi dari nama lama/typo akan dipindahkan ke nama utama agar laporan pelanggan tetap rapi.
 			</p>
 			<div class="space-y-3">
-				<div>
-					<label for="m-src" class="block text-xs font-semibold text-stone-600 mb-1">Nama Lama / Typo (akan dihapus)</label>
-					<select id="m-src" bind:value={mergeSourceId} class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm">
-						<option value={0}>— Pilih pelanggan —</option>
-						{#each appStore.customers as c}
-							<option value={c.id}>{c.name} ({c.tx_count}x)</option>
-						{/each}
-					</select>
-				</div>
-				<div>
-					<label for="m-dst" class="block text-xs font-semibold text-stone-600 mb-1">Gabungkan Ke Nama Utama</label>
-					<select id="m-dst" bind:value={mergeTargetId} class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm">
-						<option value={0}>— Pilih pelanggan tujuan —</option>
-						{#each appStore.customers as c}
-							<option value={c.id}>{c.name} ({c.tx_count}x)</option>
-						{/each}
-					</select>
-				</div>
+				<CustomerPicker
+					id="m-src"
+					label="Nama Lama / Typo (akan dihapus)"
+					customers={appStore.customers}
+					bind:value={mergeSourceId}
+					excludeId={mergeTargetId}
+					tone="rose"
+				/>
+				<CustomerPicker
+					id="m-dst"
+					label="Gabungkan Ke Nama Utama"
+					customers={appStore.customers}
+					bind:value={mergeTargetId}
+					excludeId={mergeSourceId}
+				/>
 				<button
 					type="button"
 					disabled={busy || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId}
