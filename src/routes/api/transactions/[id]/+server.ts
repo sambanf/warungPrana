@@ -9,16 +9,20 @@ export const PUT: RequestHandler = async ({ params, request }) => {
 	}
 	try {
 		const body = await request.json();
-		const updated = updateTransaction(id, {
-			date: String(body?.date || ''),
-			type: body?.type === 'OUT' ? 'OUT' : 'IN',
-			channel: String(body?.channel || ''),
-			category: String(body?.category || ''),
-			description: String(body?.description || ''),
-			customer_name: String(body?.customer_name || ''),
-			amount: Number(body?.amount || 0),
-			notes: String(body?.notes || '')
-		});
+		const updated = updateTransaction(
+			id,
+			{
+				date: String(body?.date || ''),
+				type: body?.type === 'OUT' ? 'OUT' : 'IN',
+				channel: String(body?.channel || ''),
+				category: String(body?.category || ''),
+				description: String(body?.description || ''),
+				customer_name: String(body?.customer_name || ''),
+				amount: Number(body?.amount || 0),
+				notes: String(body?.notes || '')
+			},
+			{ enforceDateWindow: true }
+		);
 		if (!updated) {
 			return json({ error: 'Transaksi tidak ditemukan' }, { status: 404 });
 		}

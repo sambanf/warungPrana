@@ -79,12 +79,48 @@ export function parseRupiahInput(val: string, allowNegative = false): number {
 	return isNeg ? -num : num;
 }
 
+export const TX_MAX_BACKDATE_DAYS = 7;
+
 export function getTodayDateStr(): string {
 	const now = new Date();
 	const y = now.getFullYear();
 	const m = String(now.getMonth() + 1).padStart(2, '0');
 	const d = String(now.getDate()).padStart(2, '0');
 	return `${y}-${m}-${d}`;
+}
+
+export function shiftDate(dateStr: string, days: number): string {
+	const [y, m, d] = dateStr.split('-').map(Number);
+	if (!y || !m || !d) return dateStr;
+	const dt = new Date(y, m - 1, d + days);
+	const ny = dt.getFullYear();
+	const nm = String(dt.getMonth() + 1).padStart(2, '0');
+	const nd = String(dt.getDate()).padStart(2, '0');
+	return `${ny}-${nm}-${nd}`;
+}
+
+export function getMinTxDateStr(daysBack = TX_MAX_BACKDATE_DAYS): string {
+	return shiftDate(getTodayDateStr(), -daysBack);
+}
+
+export function toLocalDateStr(isoStr: string): string {
+	const dt = new Date(isoStr);
+	if (Number.isNaN(dt.getTime())) return '';
+	const y = dt.getFullYear();
+	const m = String(dt.getMonth() + 1).padStart(2, '0');
+	const d = String(dt.getDate()).padStart(2, '0');
+	return `${y}-${m}-${d}`;
+}
+
+export function formatDateTimeId(isoStr: string): string {
+	const dt = new Date(isoStr);
+	if (Number.isNaN(dt.getTime())) return isoStr;
+	const d = dt.getDate();
+	const m = MONTH_SHORT_ID[dt.getMonth()];
+	const y = dt.getFullYear();
+	const hh = String(dt.getHours()).padStart(2, '0');
+	const mm = String(dt.getMinutes()).padStart(2, '0');
+	return `${d} ${m} ${y}, ${hh}:${mm}`;
 }
 
 export function getCurrentMonthStr(): string {

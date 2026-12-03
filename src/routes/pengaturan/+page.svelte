@@ -8,7 +8,6 @@
 	} from '$lib/format';
 	import {
 		Store,
-		Wallet,
 		Download,
 		Upload,
 		ShieldCheck,
@@ -16,8 +15,13 @@
 		X,
 		FileSpreadsheet,
 		FileUp,
-		Database
+		Database,
+		History,
+		ChevronRight,
+		Info
 	} from 'lucide-svelte';
+
+	let { data } = $props();
 
 	let shopName = $state('');
 	let openingInput = $state('');
@@ -262,8 +266,29 @@
 <div class="max-w-4xl mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-5">
 	<div>
 		<h1 class="text-xl font-bold text-stone-900">Pengaturan & Backup</h1>
-		<p class="text-xs text-stone-500">Atur saldo awal, metode pembayaran, export Excel, backup & PIN</p>
+		<p class="text-xs text-stone-500">Atur saldo awal, metode pembayaran, log input, export Excel, backup & PIN</p>
 	</div>
+
+	<!-- Quick Menu: Log Input Terbaru -->
+	<a
+		href="/pengaturan/log"
+		class="group bg-white rounded-2xl border border-stone-200/80 hover:border-teal-300 p-4 shadow-2xs flex items-center justify-between gap-3 transition"
+	>
+		<div class="flex items-center gap-3 min-w-0">
+			<div class="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+				<History class="w-5 h-5" />
+			</div>
+			<div class="min-w-0">
+				<h2 class="font-bold text-stone-900 text-sm group-hover:text-teal-800 transition">
+					Log Input Terbaru
+				</h2>
+				<p class="text-xs text-stone-500">
+					Pantau transaksi terakhir yang dicatat, cek beda tanggal & riwayat ubah/hapus
+				</p>
+			</div>
+		</div>
+		<ChevronRight class="w-5 h-5 text-stone-400 group-hover:text-teal-700 group-hover:translate-x-0.5 transition shrink-0" />
+	</a>
 
 	<!-- Card 1: Identitas & Saldo Awal -->
 	<form
@@ -672,5 +697,47 @@
 				</div>
 			</form>
 		{/if}
+	</div>
+
+	<!-- Card 4: Tentang Aplikasi & Versi -->
+	<div class="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-2xs space-y-3">
+		<div class="flex items-center justify-between gap-2 border-b border-stone-100 pb-3">
+			<div class="flex items-center gap-2.5">
+				<Info class="w-5 h-5 text-teal-700" />
+				<h2 class="font-bold text-stone-900 text-sm">Tentang Aplikasi</h2>
+			</div>
+			<span class="text-[11px] font-bold font-mono px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
+				v{data.appVersion}
+			</span>
+		</div>
+
+		<div class="flex items-start gap-3">
+			<div class="w-10 h-10 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+				<Store class="w-5 h-5" />
+			</div>
+			<div class="min-w-0 space-y-1">
+				<div class="font-bold text-stone-900 text-sm">
+					{appStore.settings.shop_name} — Buku Kas Digital
+				</div>
+				<p class="text-xs text-stone-500 leading-relaxed">
+					Aplikasi pencatatan kas & transferan harian (pemasukan, payout, belanja barang), saldo berjalan otomatis, cek transfer, laporan grafik, serta backup & export Excel.
+				</p>
+			</div>
+		</div>
+
+		<div class="pt-2 border-t border-stone-100 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-stone-500">
+			<div class="rounded-xl bg-stone-50 px-3 py-2 flex items-center justify-between sm:block">
+				<span class="text-stone-400">Versi Aplikasi</span>
+				<div class="font-bold text-stone-800 font-mono">v{data.appVersion}</div>
+			</div>
+			<div class="rounded-xl bg-stone-50 px-3 py-2 flex items-center justify-between sm:block">
+				<span class="text-stone-400">Batas Input Tanggal</span>
+				<div class="font-bold text-stone-800">Maks. 7 hari ke belakang</div>
+			</div>
+			<div class="rounded-xl bg-stone-50 px-3 py-2 flex items-center justify-between sm:block">
+				<span class="text-stone-400">Penyimpanan</span>
+				<div class="font-bold text-stone-800">SQLite Lokal</div>
+			</div>
+		</div>
 	</div>
 </div>

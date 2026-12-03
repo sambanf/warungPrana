@@ -9,8 +9,11 @@ import type {
 	CustomerDetailResponse,
 	CustomerWithStats,
 	DailyCashflowRow,
+	InputLogAction,
+	InputLogEntry,
 	MonthLedgerResponse,
 	MonthSummary,
+	RecentInputsResponse,
 	ReportResponse,
 	TopCustomerRow,
 	Transaction,
@@ -20,6 +23,13 @@ import type {
 	TransactionWithBalance,
 	YearlyMonthRow
 } from '$lib/types';
+import {
+	formatDateShort,
+	formatRupiah,
+	getMinTxDateStr,
+	getTodayDateStr,
+	TX_MAX_BACKDATE_DAYS
+} from '$lib/format';
 
 export const DEFAULT_PAYMENT_CHANNELS = ['BCA', 'DANA', 'QRIS', 'Tunai'];
 export const DEFAULT_EXPENSE_CATEGORIES = [
@@ -92,6 +102,21 @@ export function getDb(): DatabaseSync {
 			last_price INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);
+
+		CREATE TABLE IF NOT EXISTS input_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			action TEXT NOT NULL CHECK(action IN ('CREATE', 'UPDATE', 'DELETE')),
+			transaction_id INTEGER,
+			tx_date TEXT NOT NULL,
+			tx_type TEXT NOT NULL,
+			channel TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			amount INTEGER NOT NULL DEFAULT 0,
+			details TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT (datetime('now'))
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_input_logs_created ON input_logs(created_at DESC, id DESC);
 	`);
 
 	// Migration: customer profile fields
@@ -366,16 +391,61 @@ function syncMasterFromTransaction(tx: {
 	return { canonicalCustomer, canonicalItem };
 }
 
-export function createTransaction(input: {
-	date: string;
-	type: TransactionType;
+function assertTxDateAllowed(dateStr: string, existingDate?: string): void {
+	if (existingDate && dateStr === existingDate) return;
+	const today = getTodayDateStr();
+	const minDate = getMinTxDateStr(TX_MAX_BACKDATE_DAYS);
+	if (dateStr < minDate) {
+		throw new Error(
+			`Tanggal terlalu lama. Maksimal ${TX_MAX_BACKDATE_DAYS} hari ke belakang (mulai ${formatDateShort(minDate)})`
+		);
+	}
+	if (dateStr > today) {
+		throw new Error(`Tanggal tidak boleh melebihi hari ini (${formatDateShort(today)})`);
+	}
+}
+
+function recordInputLog(entry: {
+	action: InputLogAction;
+	transaction_id: number | null;
+	tx_date: string;
+	tx_type: TransactionType;
 	channel: string;
-	category?: string;
-	description?: string;
-	customer_name?: string;
+	description: string;
 	amount: number;
-	notes?: string;
-}): Transaction {
+	details?: string;
+	created_at?: string;
+}): void {
+	const db = getDb();
+	db.prepare(
+		`INSERT INTO input_logs (action, transaction_id, tx_date, tx_type, channel, description, amount, details, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	).run(
+		entry.action,
+		entry.transaction_id,
+		entry.tx_date,
+		entry.tx_type,
+		entry.channel,
+		entry.description,
+		entry.amount,
+		entry.details || '',
+		entry.created_at || new Date().toISOString()
+	);
+}
+
+export function createTransaction(
+	input: {
+		date: string;
+		type: TransactionType;
+		channel: string;
+		category?: string;
+		description?: string;
+		customer_name?: string;
+		amount: number;
+		notes?: string;
+	},
+	options: { enforceDateWindow?: boolean; skipLog?: boolean } = {}
+): Transaction {
 	const db = getDb();
 	const type: TransactionType = input.type === 'OUT' ? 'OUT' : 'IN';
 	const channel = normalizeName(input.channel) || (type === 'IN' ? 'BCA' : 'PAYOUT');
@@ -385,6 +455,9 @@ export function createTransaction(input: {
 	}
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
 		throw new Error('Format tanggal tidak valid (YYYY-MM-DD)');
+	}
+	if (options.enforceDateWindow) {
+		assertTxDateAllowed(input.date);
 	}
 
 	const rawCustomer = type === 'IN' ? normalizeName(input.customer_name || input.description || '') : '';
@@ -423,9 +496,25 @@ export function createTransaction(input: {
 	// Mark opening configured once user starts recording
 	setSettingRaw('opening_configured', '1');
 
-	return db
+	const created = db
 		.prepare('SELECT * FROM transactions WHERE id = ?')
 		.get(Number(res.lastInsertRowid)) as unknown as Transaction;
+
+	if (!options.skipLog) {
+		recordInputLog({
+			action: 'CREATE',
+			transaction_id: created.id,
+			tx_date: created.date,
+			tx_type: created.type,
+			channel: created.channel,
+			description: created.customer_name || created.description,
+			amount: created.amount,
+			details: created.notes ? `Catatan: ${created.notes}` : '',
+			created_at: now
+		});
+	}
+
+	return created;
 }
 
 export function updateTransaction(
@@ -439,10 +528,13 @@ export function updateTransaction(
 		customer_name?: string;
 		amount: number;
 		notes?: string;
-	}
+	},
+	options: { enforceDateWindow?: boolean } = {}
 ): Transaction | null {
 	const db = getDb();
-	const existing = db.prepare('SELECT id FROM transactions WHERE id = ?').get(id);
+	const existing = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as unknown as
+		| Transaction
+		| undefined;
 	if (!existing) return null;
 
 	const type: TransactionType = input.type === 'OUT' ? 'OUT' : 'IN';
@@ -453,6 +545,9 @@ export function updateTransaction(
 	}
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
 		throw new Error('Format tanggal tidak valid');
+	}
+	if (options.enforceDateWindow) {
+		assertTxDateAllowed(input.date, existing.date);
 	}
 
 	const rawCustomer = type === 'IN' ? normalizeName(input.customer_name || input.description || '') : '';
@@ -487,7 +582,43 @@ export function updateTransaction(
 		 WHERE id = ?`
 	).run(input.date, type, channel, category, finalDesc, finalCustomer, amount, notes, now, id);
 
-	return db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as unknown as Transaction;
+	const updated = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as unknown as Transaction;
+
+	const changes: string[] = [];
+	if (existing.date !== updated.date) {
+		changes.push(`Tanggal: ${formatDateShort(existing.date)} → ${formatDateShort(updated.date)}`);
+	}
+	if (existing.amount !== updated.amount) {
+		changes.push(`Nominal: ${formatRupiah(existing.amount)} → ${formatRupiah(updated.amount)}`);
+	}
+	if (existing.type !== updated.type) {
+		changes.push(`Jenis: ${existing.type} → ${updated.type}`);
+	}
+	if (existing.channel !== updated.channel) {
+		changes.push(`Metode: ${existing.channel} → ${updated.channel}`);
+	}
+	const oldLabel = existing.customer_name || existing.description;
+	const newLabel = updated.customer_name || updated.description;
+	if (oldLabel !== newLabel) {
+		changes.push(`Nama: ${oldLabel || '-'} → ${newLabel || '-'}`);
+	}
+	if (existing.notes !== updated.notes) {
+		changes.push(`Catatan diubah`);
+	}
+
+	recordInputLog({
+		action: 'UPDATE',
+		transaction_id: updated.id,
+		tx_date: updated.date,
+		tx_type: updated.type,
+		channel: updated.channel,
+		description: newLabel,
+		amount: updated.amount,
+		details: changes.join(' · '),
+		created_at: now
+	});
+
+	return updated;
 }
 
 export function importTransactions(
@@ -518,16 +649,19 @@ export function importTransactions(
 		const hasCi = (list: string[], v: string) => list.some((x) => x.toLowerCase() === v.toLowerCase());
 
 		for (const r of rows) {
-			createTransaction({
-				date: r.date,
-				type: r.type,
-				channel: r.channel,
-				category: r.category,
-				description: r.type === 'OUT' ? r.name : '',
-				customer_name: r.type === 'IN' ? r.name : '',
-				amount: r.amount,
-				notes: r.notes
-			});
+			createTransaction(
+				{
+					date: r.date,
+					type: r.type,
+					channel: r.channel,
+					category: r.category,
+					description: r.type === 'OUT' ? r.name : '',
+					customer_name: r.type === 'IN' ? r.name : '',
+					amount: r.amount,
+					notes: r.notes
+				},
+				{ skipLog: true }
+			);
 			if (r.type === 'IN' && r.channel && !hasCi(channels, r.channel)) channels.push(r.channel);
 			if (r.type === 'OUT' && r.channel === 'BARANG' && r.category && !hasCi(categories, r.category)) {
 				categories.push(r.category);
@@ -642,8 +776,98 @@ export function setTransactionsChecked(ids: number[], checked: boolean): number 
 
 export function deleteTransaction(id: number): boolean {
 	const db = getDb();
+	const existing = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as unknown as
+		| Transaction
+		| undefined;
+	if (!existing) return false;
 	const res = db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
-	return Number(res.changes) > 0;
+	if (Number(res.changes) > 0) {
+		recordInputLog({
+			action: 'DELETE',
+			transaction_id: existing.id,
+			tx_date: existing.date,
+			tx_type: existing.type,
+			channel: existing.channel,
+			description: existing.customer_name || existing.description,
+			amount: existing.amount,
+			details: existing.notes ? `Catatan: ${existing.notes}` : ''
+		});
+		return true;
+	}
+	return false;
+}
+
+export function getRecentInputs(
+	opts: { limit?: number; type?: string; search?: string } = {}
+): RecentInputsResponse {
+	const db = getDb();
+	const limit = Math.min(200, Math.max(10, Math.round(Number(opts.limit) || 50)));
+	const typeFilter = (opts.type || '').toUpperCase();
+	const search = (opts.search || '').trim().toLowerCase();
+	const likeQ = `%${search}%`;
+
+	const txWhere: string[] = [];
+	const txParams: (string | number)[] = [];
+	if (typeFilter === 'IN' || typeFilter === 'OUT') {
+		txWhere.push('type = ?');
+		txParams.push(typeFilter);
+	}
+	if (search) {
+		txWhere.push(
+			'(LOWER(description) LIKE ? OR LOWER(customer_name) LIKE ? OR LOWER(channel) LIKE ? OR LOWER(category) LIKE ? OR LOWER(notes) LIKE ? OR date LIKE ?)'
+		);
+		txParams.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+	}
+	const txWhereSql = txWhere.length ? `WHERE ${txWhere.join(' AND ')}` : '';
+
+	const totalTxRow = db
+		.prepare(`SELECT COUNT(*) AS cnt FROM transactions ${txWhereSql}`)
+		.get(...txParams) as { cnt: number };
+
+	const transactions = db
+		.prepare(
+			`SELECT id, date, type, channel, category, description, customer_name, amount, notes, checked_at, created_at, updated_at
+			 FROM transactions
+			 ${txWhereSql}
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT ?`
+		)
+		.all(...txParams, limit) as unknown as Transaction[];
+
+	const logWhere: string[] = [];
+	const logParams: (string | number)[] = [];
+	if (typeFilter === 'IN' || typeFilter === 'OUT') {
+		logWhere.push('tx_type = ?');
+		logParams.push(typeFilter);
+	}
+	if (search) {
+		logWhere.push(
+			'(LOWER(description) LIKE ? OR LOWER(channel) LIKE ? OR LOWER(details) LIKE ? OR tx_date LIKE ?)'
+		);
+		logParams.push(likeQ, likeQ, likeQ, likeQ);
+	}
+	const logWhereSql = logWhere.length ? `WHERE ${logWhere.join(' AND ')}` : '';
+
+	const totalLogRow = db
+		.prepare(`SELECT COUNT(*) AS cnt FROM input_logs ${logWhereSql}`)
+		.get(...logParams) as { cnt: number };
+
+	const logs = db
+		.prepare(
+			`SELECT id, action, transaction_id, tx_date, tx_type, channel, description, amount, details, created_at
+			 FROM input_logs
+			 ${logWhereSql}
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT ?`
+		)
+		.all(...logParams, limit) as unknown as InputLogEntry[];
+
+	return {
+		transactions,
+		total_transactions: Number(totalTxRow?.cnt || 0),
+		logs,
+		total_logs: Number(totalLogRow?.cnt || 0)
+	};
 }
 
 export const CUSTOMER_PROFILE_FIELDS = ['phone', 'address', 'area', 'account_name'] as const;

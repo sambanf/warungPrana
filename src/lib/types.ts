@@ -158,6 +158,28 @@ export interface ReportResponse {
 	top_customers_year: TopCustomerRow[];
 }
 
+export type InputLogAction = 'CREATE' | 'UPDATE' | 'DELETE';
+
+export interface InputLogEntry {
+	id: number;
+	action: InputLogAction;
+	transaction_id: number | null;
+	tx_date: string;
+	tx_type: TransactionType;
+	channel: string;
+	description: string;
+	amount: number;
+	details: string;
+	created_at: string;
+}
+
+export interface RecentInputsResponse {
+	transactions: Transaction[];
+	total_transactions: number;
+	logs: InputLogEntry[];
+	total_logs: number;
+}
+
 export interface BackupPayload {
 	version: number;
 	exported_at: string;

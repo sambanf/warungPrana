@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { appStore } from '$lib/stores.svelte';
 	import {
+		formatDateShort,
 		formatInputNumber,
 		formatRupiah,
+		getMinTxDateStr,
 		getTodayDateStr,
-		parseRupiahInput
+		parseRupiahInput,
+		TX_MAX_BACKDATE_DAYS
 	} from '$lib/format';
 	import {
 		X,
@@ -35,11 +38,36 @@
 	let saving = $state(false);
 	let confirmDelete = $state(false);
 	let errorMsg = $state('');
+	let dateError = $state('');
+	let dateInputEl = $state<HTMLInputElement | null>(null);
+
+	let todayDate = $state(getTodayDateStr());
+	let minAllowedDate = $state(getMinTxDateStr(TX_MAX_BACKDATE_DAYS));
+
+	let isHistoricalEdit = $derived(
+		Boolean(appStore.editingTx && appStore.editingTx.date < minAllowedDate)
+	);
+
+	function validateDateField(val: string): string {
+		if (!val) return 'Tanggal wajib diisi';
+		const tx = appStore.editingTx;
+		if (tx && val === tx.date) return '';
+		if (val < minAllowedDate) {
+			return `Tanggal maksimal ${TX_MAX_BACKDATE_DAYS} hari ke belakang (mulai ${formatDateShort(minAllowedDate)})`;
+		}
+		if (val > todayDate) {
+			return `Tanggal tidak boleh melebihi hari ini (${formatDateShort(todayDate)})`;
+		}
+		return '';
+	}
 
 	// Sync form when modal opens
 	$effect(() => {
 		if (appStore.modalOpen) {
+			todayDate = getTodayDateStr();
+			minAllowedDate = getMinTxDateStr(TX_MAX_BACKDATE_DAYS);
 			errorMsg = '';
+			dateError = '';
 			confirmDelete = false;
 			const tx = appStore.editingTx;
 			if (tx) {
@@ -66,7 +94,9 @@
 			} else {
 				type = appStore.modalDefaultType;
 				outMode = 'PAYOUT';
-				date = appStore.modalDefaultDate || getTodayDateStr();
+				const candidate = appStore.modalDefaultDate || todayDate;
+				date =
+					candidate >= minAllowedDate && candidate <= todayDate ? candidate : todayDate;
 				channel = appStore.settings.payment_channels[0] || 'BCA';
 				category = appStore.settings.expense_categories[0] || 'Plastik & Kemasan';
 				customerName = '';
@@ -129,12 +159,16 @@
 
 	async function save(keepOpen = false) {
 		errorMsg = '';
-		if (numericAmount <= 0) {
-			errorMsg = 'Masukkan nominal transaksi terlebih dahulu';
+		const dErr = validateDateField(date);
+		if (dErr) {
+			dateError = dErr;
+			errorMsg = dErr;
+			dateInputEl?.focus();
 			return;
 		}
-		if (!date) {
-			errorMsg = 'Tanggal wajib diisi';
+		dateError = '';
+		if (numericAmount <= 0) {
+			errorMsg = 'Masukkan nominal transaksi terlebih dahulu';
 			return;
 		}
 		if (type === 'OUT' && outMode === 'BARANG' && !itemName.trim()) {
@@ -306,12 +340,39 @@
 							Tanggal
 						</label>
 						<input
+							bind:this={dateInputEl}
 							id="tx-date"
+							name="date"
 							type="date"
 							bind:value={date}
+							min={isHistoricalEdit ? undefined : minAllowedDate}
+							max={todayDate}
 							required
-							class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm font-medium text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+							aria-invalid={dateError ? 'true' : undefined}
+							aria-describedby={dateError ? 'tx-date-err tx-date-help' : 'tx-date-help'}
+							oninput={() => {
+								if (dateError && !validateDateField(date)) dateError = '';
+							}}
+							onblur={() => {
+								dateError = validateDateField(date);
+							}}
+							class="w-full rounded-xl border px-3 py-2.5 text-sm font-medium text-stone-900 focus:bg-white focus:outline-none
+							{dateError
+								? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+								: 'border-stone-200 bg-stone-50 focus:border-teal-600'}"
 						/>
+						{#if dateError}
+							<p id="tx-date-err" class="mt-1 text-[11px] font-medium text-rose-600">
+								{dateError}
+							</p>
+						{/if}
+						<p id="tx-date-help" class="mt-1 text-[11px] text-stone-400">
+							{#if isHistoricalEdit}
+								Data lama ({formatDateShort(appStore.editingTx!.date)}). Ubah tanggal hanya bisa dalam 7 hari terakhir.
+							{:else}
+								Maks. {TX_MAX_BACKDATE_DAYS} hari lalu ({formatDateShort(minAllowedDate)} – hari ini)
+							{/if}
+						</p>
 					</div>
 
 					<div class="sm:col-span-3">
@@ -564,7 +625,11 @@
 				</div>
 
 				{#if errorMsg}
-					<div class="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+					<div
+						role="alert"
+						aria-live="polite"
+						class="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-700"
+					>
 						{errorMsg}
 					</div>
 				{/if}

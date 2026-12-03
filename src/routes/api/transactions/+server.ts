@@ -20,16 +20,19 @@ export const GET: RequestHandler = ({ url }) => {
 export const POST: RequestHandler = async ({ request }) => {
 	try {
 		const body = await request.json();
-		const tx = createTransaction({
-			date: String(body?.date || ''),
-			type: body?.type === 'OUT' ? 'OUT' : 'IN',
-			channel: String(body?.channel || ''),
-			category: String(body?.category || ''),
-			description: String(body?.description || ''),
-			customer_name: String(body?.customer_name || ''),
-			amount: Number(body?.amount || 0),
-			notes: String(body?.notes || '')
-		});
+		const tx = createTransaction(
+			{
+				date: String(body?.date || ''),
+				type: body?.type === 'OUT' ? 'OUT' : 'IN',
+				channel: String(body?.channel || ''),
+				category: String(body?.category || ''),
+				description: String(body?.description || ''),
+				customer_name: String(body?.customer_name || ''),
+				amount: Number(body?.amount || 0),
+				notes: String(body?.notes || '')
+			},
+			{ enforceDateWindow: true }
+		);
 		return json(tx, { status: 201 });
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : 'Gagal mencatat transaksi';
