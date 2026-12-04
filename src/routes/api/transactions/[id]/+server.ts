@@ -21,7 +21,7 @@ export const PUT: RequestHandler = async ({ params, request }) => {
 				amount: Number(body?.amount || 0),
 				notes: String(body?.notes || '')
 			},
-			{ enforceDateWindow: true }
+			{ enforceDateWindow: true, allowBackdate: true }
 		);
 		if (!updated) {
 			return json({ error: 'Transaksi tidak ditemukan' }, { status: 404 });

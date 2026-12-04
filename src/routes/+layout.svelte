@@ -58,7 +58,7 @@
 <Toast />
 
 {#if !unlocked}
-	<PinGate shopName={data.shopName} onUnlocked={handleUnlocked} />
+	<PinGate shopName={data.shopName} initialLock={data.pinLock} onUnlocked={handleUnlocked} />
 {:else}
 	<div class="min-h-screen flex bg-stone-50">
 		<!-- Desktop Sidebar -->

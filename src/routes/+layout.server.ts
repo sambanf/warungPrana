@@ -1,5 +1,5 @@
 import type { LayoutServerLoad } from './$types';
-import { isAuthenticated, isPinEnabled } from '$lib/server/auth';
+import { getPinLockStatus, isAuthenticated, isPinEnabled } from '$lib/server/auth';
 import { getSettings } from '$lib/server/db';
 
 export const load: LayoutServerLoad = ({ cookies }) => {
@@ -10,6 +10,7 @@ export const load: LayoutServerLoad = ({ cookies }) => {
 	return {
 		authenticated,
 		pinEnabled,
-		shopName: settings.shop_name
+		shopName: settings.shop_name,
+		pinLock: getPinLockStatus()
 	};
 };

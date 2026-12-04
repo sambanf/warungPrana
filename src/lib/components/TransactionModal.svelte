@@ -40,18 +40,24 @@
 	let errorMsg = $state('');
 	let dateError = $state('');
 	let dateInputEl = $state<HTMLInputElement | null>(null);
+	let dialogEl = $state<HTMLDialogElement | null>(null);
 
 	let todayDate = $state(getTodayDateStr());
 	let minAllowedDate = $state(getMinTxDateStr(TX_MAX_BACKDATE_DAYS));
 
-	let isHistoricalEdit = $derived(
-		Boolean(appStore.editingTx && appStore.editingTx.date < minAllowedDate)
-	);
+	let isEdit = $derived(Boolean(appStore.editingTx));
+	const dialogClosedByProps = { closedby: 'any' } as Record<string, unknown>;
 
 	function validateDateField(val: string): string {
 		if (!val) return 'Tanggal wajib diisi';
 		const tx = appStore.editingTx;
-		if (tx && val === tx.date) return '';
+		if (tx) {
+			if (val === tx.date) return '';
+			if (val > todayDate) {
+				return `Tanggal tidak boleh melebihi hari ini (${formatDateShort(todayDate)})`;
+			}
+			return '';
+		}
 		if (val < minAllowedDate) {
 			return `Tanggal maksimal ${TX_MAX_BACKDATE_DAYS} hari ke belakang (mulai ${formatDateShort(minAllowedDate)})`;
 		}
@@ -59,6 +65,58 @@
 			return `Tanggal tidak boleh melebihi hari ini (${formatDateShort(todayDate)})`;
 		}
 		return '';
+	}
+
+	// Sync native <dialog> open/close state with appStore.modalOpen
+	$effect(() => {
+		const el = dialogEl;
+		if (!el) return;
+		if (appStore.modalOpen) {
+			if (!el.open) {
+				el.showModal();
+			}
+		} else if (el.open) {
+			el.close();
+		}
+	});
+
+	// Fallback light-dismiss for browsers without <dialog closedby="any"> (e.g. Safari)
+	$effect(() => {
+		const el = dialogEl;
+		if (!el || typeof HTMLDialogElement === 'undefined') return;
+		if ('closedBy' in HTMLDialogElement.prototype) return;
+
+		const isOutside = (e: PointerEvent) => {
+			const r = el.getBoundingClientRect();
+			return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+		};
+
+		let pressedOutside = false;
+		const onPointerDown = (e: PointerEvent) => {
+			pressedOutside = isOutside(e);
+		};
+		const onPointerUp = (e: PointerEvent) => {
+			if (pressedOutside && isOutside(e) && el.open) {
+				el.close();
+			}
+			pressedOutside = false;
+		};
+
+		el.addEventListener('pointerdown', onPointerDown);
+		el.addEventListener('pointerup', onPointerUp);
+		return () => {
+			el.removeEventListener('pointerdown', onPointerDown);
+			el.removeEventListener('pointerup', onPointerUp);
+		};
+	});
+
+	function handleDialogClose() {
+		if (dialogEl) {
+			dialogEl.returnValue = '';
+		}
+		if (appStore.modalOpen) {
+			appStore.closeModal();
+		}
 	}
 
 	// Sync form when modal opens
@@ -69,6 +127,8 @@
 			errorMsg = '';
 			dateError = '';
 			confirmDelete = false;
+			showCustSuggest = false;
+			showItemSuggest = false;
 			const tx = appStore.editingTx;
 			if (tx) {
 				type = tx.type;
@@ -204,12 +264,12 @@
 							notes: notes.trim()
 						};
 
-			const isEdit = Boolean(appStore.editingTx);
-			const url = isEdit
+			const editing = Boolean(appStore.editingTx);
+			const url = editing
 				? `/api/transactions/${appStore.editingTx!.id}`
 				: '/api/transactions';
 			const res = await fetch(url, {
-				method: isEdit ? 'PUT' : 'POST',
+				method: editing ? 'PUT' : 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload)
 			});
@@ -221,12 +281,12 @@
 			}
 
 			appStore.notify(
-				isEdit ? 'Transaksi berhasil diperbarui' : 'Transaksi berhasil dicatat'
+				editing ? 'Transaksi berhasil diperbarui' : 'Transaksi berhasil dicatat'
 			);
 			appStore.triggerRefresh();
 			appStore.reloadMaster();
 
-			if (keepOpen && !isEdit) {
+			if (keepOpen && !editing) {
 				customerName = '';
 				itemName = '';
 				payoutNote = '';
@@ -264,429 +324,430 @@
 	}
 </script>
 
-{#if appStore.modalOpen}
-	<!-- Backdrop -->
-	<div
-		class="fixed inset-0 z-50 bg-stone-950/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center sm:p-4"
-		role="dialog"
-		aria-modal="true"
-	>
-		<!-- Click outside to close -->
+<dialog
+	bind:this={dialogEl}
+	{...dialogClosedByProps}
+	aria-labelledby="tx-modal-title"
+	onclose={handleDialogClose}
+	class="m-0 mt-auto w-full max-w-none max-h-[92dvh] sm:m-auto sm:w-[calc(100%-2rem)] sm:max-w-lg sm:max-h-[90dvh] p-0 bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-stone-200 border-b-0 sm:border-b open:flex open:flex-col overflow-hidden text-stone-900"
+>
+	<!-- Header -->
+	<div class="shrink-0 flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5 sm:py-4 border-b border-stone-100">
+		<div class="min-w-0">
+			<h1 id="tx-modal-title" class="text-base font-bold text-stone-900 truncate">
+				{isEdit ? 'Edit Transaksi' : 'Catat Transaksi'}
+			</h1>
+			<p class="text-xs text-stone-500 truncate">Saldo berjalan otomatis terhitung rapi</p>
+		</div>
 		<button
 			type="button"
 			aria-label="Tutup modal"
 			onclick={() => appStore.closeModal()}
-			class="fixed inset-0 cursor-default"
-		></button>
-
-		<div
-			class="relative z-10 w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-stone-200 max-h-[92vh] flex flex-col overflow-hidden"
+			class="shrink-0 w-9 h-9 rounded-full hover:bg-stone-100 flex items-center justify-center text-stone-500 cursor-pointer"
 		>
-			<!-- Header -->
-			<div class="flex items-center justify-between px-5 py-4 border-b border-stone-100">
-				<div>
-					<h2 class="text-base font-bold text-stone-900">
-						{appStore.editingTx ? 'Edit Transaksi' : 'Catat Transaksi'}
-					</h2>
-					<p class="text-xs text-stone-500">Saldo berjalan otomatis terhitung rapi</p>
-				</div>
+			<X class="w-5 h-5" />
+		</button>
+	</div>
+
+	<!-- Form (scrollable body + pinned bottom actions) -->
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			save(false);
+		}}
+		class="flex-1 min-h-0 flex flex-col overflow-hidden"
+	>
+		<div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3.5 sm:px-5 sm:py-4 space-y-4">
+			<!-- Type Toggle: IN vs OUT -->
+			<div class="grid grid-cols-2 gap-1.5 sm:gap-2 p-1 bg-stone-100 rounded-2xl">
 				<button
 					type="button"
-					onclick={() => appStore.closeModal()}
-					class="w-9 h-9 rounded-full hover:bg-stone-100 flex items-center justify-center text-stone-500 cursor-pointer"
+					onclick={() => (type = 'IN')}
+					class="min-w-0 flex items-center justify-center gap-1.5 sm:gap-2 px-2 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer
+					{type === 'IN'
+						? 'bg-emerald-600 text-white shadow-sm'
+						: 'text-stone-600 hover:text-stone-900'}"
 				>
-					<X class="w-5 h-5" />
+					<ArrowDownLeft class="w-4 h-4 shrink-0" />
+					<span class="truncate">Pemasukan (IN)</span>
+				</button>
+				<button
+					type="button"
+					onclick={() => (type = 'OUT')}
+					class="min-w-0 flex items-center justify-center gap-1.5 sm:gap-2 px-2 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer
+					{type === 'OUT'
+						? 'bg-rose-600 text-white shadow-sm'
+						: 'text-stone-600 hover:text-stone-900'}"
+				>
+					<ArrowUpRight class="w-4 h-4 shrink-0" />
+					<span class="truncate">Pengeluaran (OUT)</span>
 				</button>
 			</div>
 
-			<!-- Body -->
-			<form
-				onsubmit={(e) => {
-					e.preventDefault();
-					save(false);
-				}}
-				class="p-5 space-y-4 overflow-y-auto"
-			>
-				<!-- Type Toggle: IN vs OUT -->
-				<div class="grid grid-cols-2 gap-2 p-1 bg-stone-100 rounded-2xl">
-					<button
-						type="button"
-						onclick={() => (type = 'IN')}
-						class="flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer
-						{type === 'IN'
-							? 'bg-emerald-600 text-white shadow-sm'
-							: 'text-stone-600 hover:text-stone-900'}"
-					>
-						<ArrowDownLeft class="w-4 h-4" />
-						Pemasukan (IN)
-					</button>
-					<button
-						type="button"
-						onclick={() => (type = 'OUT')}
-						class="flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer
-						{type === 'OUT'
-							? 'bg-rose-600 text-white shadow-sm'
-							: 'text-stone-600 hover:text-stone-900'}"
-					>
-						<ArrowUpRight class="w-4 h-4" />
-						Pengeluaran (OUT)
-					</button>
-				</div>
+			{#if type === 'IN'}
+				<!-- Customer Autocomplete -->
+				<div class="relative">
+					<label for="tx-cust" class="block text-xs font-semibold text-stone-600 mb-1.5">
+						Nama Pelanggan / Pengirim
+					</label>
+					<input
+						id="tx-cust"
+						type="text"
+						placeholder="Ketik nama pelanggan (misal: Maria Ibu, Aldi)..."
+						bind:value={customerName}
+						onfocus={() => (showCustSuggest = true)}
+						onblur={() => setTimeout(() => (showCustSuggest = false), 180)}
+						autocomplete="off"
+						class="w-full min-w-0 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+					/>
 
-				<!-- Date & Amount Row -->
-				<div class="grid grid-cols-1 sm:grid-cols-5 gap-3">
-					<div class="sm:col-span-2">
-						<label for="tx-date" class="block text-xs font-semibold text-stone-600 mb-1.5">
-							Tanggal
-						</label>
-						<input
-							bind:this={dateInputEl}
-							id="tx-date"
-							name="date"
-							type="date"
-							bind:value={date}
-							min={isHistoricalEdit ? undefined : minAllowedDate}
-							max={todayDate}
-							required
-							aria-invalid={dateError ? 'true' : undefined}
-							aria-describedby={dateError ? 'tx-date-err tx-date-help' : 'tx-date-help'}
-							oninput={() => {
-								if (dateError && !validateDateField(date)) dateError = '';
-							}}
-							onblur={() => {
-								dateError = validateDateField(date);
-							}}
-							class="w-full rounded-xl border px-3 py-2.5 text-sm font-medium text-stone-900 focus:bg-white focus:outline-none
-							{dateError
-								? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
-								: 'border-stone-200 bg-stone-50 focus:border-teal-600'}"
-						/>
-						{#if dateError}
-							<p id="tx-date-err" class="mt-1 text-[11px] font-medium text-rose-600">
-								{dateError}
-							</p>
-						{/if}
-						<p id="tx-date-help" class="mt-1 text-[11px] text-stone-400">
-							{#if isHistoricalEdit}
-								Data lama ({formatDateShort(appStore.editingTx!.date)}). Ubah tanggal hanya bisa dalam 7 hari terakhir.
-							{:else}
-								Maks. {TX_MAX_BACKDATE_DAYS} hari lalu ({formatDateShort(minAllowedDate)} – hari ini)
-							{/if}
-						</p>
-					</div>
-
-					<div class="sm:col-span-3">
-						<label for="tx-amount" class="block text-xs font-semibold text-stone-600 mb-1.5">
-							Nominal (Rp)
-						</label>
-						<div class="relative flex items-center">
-							<span class="absolute left-3.5 text-sm font-bold text-stone-400">Rp</span>
-							<input
-								id="tx-amount"
-								type="text"
-								inputmode="numeric"
-								placeholder="0"
-								value={amountDisplay}
-								oninput={handleAmountInput}
-								class="w-full rounded-xl border border-stone-200 bg-stone-50 pl-10 pr-16 py-2.5 text-base font-bold tabular-nums text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-							/>
-							<button
-								type="button"
-								onclick={appendThousands}
-								title="Tambah tiga nol (.000)"
-								class="absolute right-2 px-2 py-1 rounded-lg bg-stone-200/80 hover:bg-teal-100 hover:text-teal-800 text-xs font-bold text-stone-600 transition cursor-pointer"
-							>
-								+000
-							</button>
-						</div>
-					</div>
-				</div>
-
-				{#if type === 'IN'}
-					<!-- Channel Selection -->
-					<div>
-						<span class="block text-xs font-semibold text-stone-600 mb-1.5">
-							Metode Transfer / Masuk
-						</span>
-						<div class="flex flex-wrap gap-2">
-							{#each appStore.settings.payment_channels as ch}
+					{#if showCustSuggest && filteredCustomers.length > 0}
+						<div
+							class="absolute left-0 right-0 top-full mt-1 z-20 bg-white rounded-2xl shadow-lg border border-stone-200 overflow-hidden max-h-48 overflow-y-auto overscroll-contain"
+						>
+							{#each filteredCustomers as c (c.id)}
 								<button
 									type="button"
-									onclick={() => (channel = ch)}
-									class="px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer
-									{channel === ch
-										? ch.toUpperCase() === 'BCA'
-											? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-											: ch.toUpperCase() === 'DANA'
-												? 'bg-sky-500 text-white border-sky-500 shadow-sm'
-												: 'bg-teal-700 text-white border-teal-700 shadow-sm'
-										: 'bg-white text-stone-700 border-stone-200 hover:border-stone-300'}"
+									onpointerdown={(e) => {
+										e.preventDefault();
+										selectCustomer(c);
+									}}
+									class="w-full px-3.5 py-2.5 text-left hover:bg-teal-50 flex items-center justify-between gap-2 text-sm border-b border-stone-50 last:border-0 cursor-pointer"
 								>
-									{ch}
+									<span class="font-medium text-stone-800 truncate min-w-0">{c.name}</span>
+									<span class="shrink-0 text-xs px-2 py-0.5 rounded-md bg-stone-100 text-stone-600 font-semibold">
+										{c.preferred_channel} · {c.tx_count}x
+									</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
+
+					{#if !customerName && appStore.customers.length > 0}
+						<div class="mt-2 flex flex-wrap items-center gap-1.5">
+							<span class="text-[11px] text-stone-400 flex items-center gap-1">
+								<Sparkles class="w-3 h-3" /> Sering:
+							</span>
+							{#each appStore.customers.slice(0, 5) as c (c.id)}
+								<button
+									type="button"
+									onclick={() => selectCustomer(c)}
+									class="text-xs px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-teal-50 hover:text-teal-800 text-stone-700 font-medium transition cursor-pointer"
+								>
+									{c.name}
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				<!-- Channel Selection -->
+				<div>
+					<span class="block text-xs font-semibold text-stone-600 mb-1.5">
+						Metode Transfer / Masuk
+					</span>
+					<div class="flex flex-wrap gap-2">
+						{#each appStore.settings.payment_channels as ch}
+							<button
+								type="button"
+								onclick={() => (channel = ch)}
+								class="px-3.5 py-2 rounded-xl text-sm font-semibold border transition cursor-pointer
+								{channel === ch
+									? ch.toUpperCase() === 'BCA'
+										? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+										: ch.toUpperCase() === 'DANA'
+											? 'bg-sky-500 text-white border-sky-500 shadow-sm'
+											: 'bg-teal-700 text-white border-teal-700 shadow-sm'
+									: 'bg-white text-stone-700 border-stone-200 hover:border-stone-300'}"
+							>
+								{ch}
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
+
+			<!-- Date & Amount Row -->
+			<div class="grid grid-cols-1 sm:grid-cols-5 gap-3">
+				<div class="min-w-0 sm:col-span-2">
+					<label for="tx-date" class="block text-xs font-semibold text-stone-600 mb-1.5">
+						Tanggal
+					</label>
+					<input
+						bind:this={dateInputEl}
+						id="tx-date"
+						name="date"
+						type="date"
+						bind:value={date}
+						min={isEdit ? undefined : minAllowedDate}
+						max={isEdit && appStore.editingTx && appStore.editingTx.date > todayDate ? undefined : todayDate}
+						required
+						aria-invalid={dateError ? 'true' : undefined}
+						aria-describedby={dateError ? 'tx-date-err tx-date-help' : 'tx-date-help'}
+						oninput={() => {
+							if (dateError && !validateDateField(date)) dateError = '';
+						}}
+						onblur={() => {
+							dateError = validateDateField(date);
+						}}
+						class="block w-full min-w-0 max-w-full appearance-none rounded-xl border px-3 py-2.5 text-base sm:text-sm font-medium text-stone-900 focus:bg-white focus:outline-none
+						{dateError
+							? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+							: 'border-stone-200 bg-stone-50 focus:border-teal-600'}"
+					/>
+					{#if dateError}
+						<p id="tx-date-err" class="mt-1 text-[11px] font-medium text-rose-600">
+							{dateError}
+						</p>
+					{/if}
+					<p id="tx-date-help" class="mt-1 text-[11px] text-stone-400 leading-snug">
+						{#if isEdit}
+							Bebas ubah tanggal transaksi (maks. hari ini)
+						{:else}
+							Maks. {TX_MAX_BACKDATE_DAYS} hari lalu ({formatDateShort(minAllowedDate)} – hari ini)
+						{/if}
+					</p>
+				</div>
+
+				<div class="min-w-0 sm:col-span-3">
+					<label for="tx-amount" class="block text-xs font-semibold text-stone-600 mb-1.5">
+						Nominal (Rp)
+					</label>
+					<div class="relative flex items-center min-w-0">
+						<span class="pointer-events-none absolute left-3.5 text-sm font-bold text-stone-400">Rp</span>
+						<input
+							id="tx-amount"
+							type="text"
+							inputmode="numeric"
+							placeholder="0"
+							value={amountDisplay}
+							oninput={handleAmountInput}
+							class="w-full min-w-0 rounded-xl border border-stone-200 bg-stone-50 pl-10 pr-16 py-2.5 text-base font-bold tabular-nums text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+						/>
+						<button
+							type="button"
+							onclick={appendThousands}
+							title="Tambah tiga nol (.000)"
+							class="absolute right-2 px-2 py-1 rounded-lg bg-stone-200/80 hover:bg-teal-100 hover:text-teal-800 text-xs font-bold text-stone-600 transition cursor-pointer"
+						>
+							+000
+						</button>
+					</div>
+				</div>
+			</div>
+
+			{#if type === 'OUT'}
+				<!-- OUT Sub-mode: PAYOUT vs BELANJA BARANG -->
+				<div>
+					<span class="block text-xs font-semibold text-stone-600 mb-1.5">
+						Jenis Pengeluaran
+					</span>
+					<div class="grid grid-cols-2 gap-2">
+						<button
+							type="button"
+							onclick={() => (outMode = 'PAYOUT')}
+							class="min-w-0 flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2 sm:px-3 rounded-xl border text-xs sm:text-sm font-semibold transition cursor-pointer
+							{outMode === 'PAYOUT'
+								? 'bg-amber-50 border-amber-400 text-amber-900 shadow-xs'
+								: 'bg-white border-stone-200 text-stone-600 hover:border-stone-300'}"
+						>
+							<Wallet class="w-4 h-4 shrink-0" />
+							<span class="truncate">PAYOUT / Tarik Kas</span>
+						</button>
+						<button
+							type="button"
+							onclick={() => (outMode = 'BARANG')}
+							class="min-w-0 flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2 sm:px-3 rounded-xl border text-xs sm:text-sm font-semibold transition cursor-pointer
+							{outMode === 'BARANG'
+								? 'bg-rose-50 border-rose-400 text-rose-900 shadow-xs'
+								: 'bg-white border-stone-200 text-stone-600 hover:border-stone-300'}"
+						>
+							<ShoppingBag class="w-4 h-4 shrink-0" />
+							<span class="truncate">Belanja Barang</span>
+						</button>
+					</div>
+				</div>
+
+				{#if outMode === 'PAYOUT'}
+					<!-- Quick Payout Presets -->
+					<div>
+						<span class="block text-xs font-semibold text-stone-500 mb-1.5">
+							Nominal Cepat Payout
+						</span>
+						<div class="flex flex-wrap gap-1.5">
+							{#each PAYOUT_PRESETS as preset}
+								<button
+									type="button"
+									onclick={() => (amountDisplay = formatInputNumber(String(preset)))}
+									class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer
+									{numericAmount === preset
+										? 'bg-amber-500 text-white border-amber-500'
+										: 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100'}"
+								>
+									{formatRupiah(preset, { compact: true })}
 								</button>
 							{/each}
 						</div>
 					</div>
 
-					<!-- Customer Autocomplete -->
-					<div class="relative">
-						<label for="tx-cust" class="block text-xs font-semibold text-stone-600 mb-1.5">
-							Nama Pelanggan / Pengirim
+					<div>
+						<label for="tx-payout-note" class="block text-xs font-semibold text-stone-600 mb-1.5">
+							Keterangan Payout (opsional)
 						</label>
 						<input
-							id="tx-cust"
+							id="tx-payout-note"
 							type="text"
-							placeholder="Ketik nama pelanggan (misal: Maria Ibu, Aldi)..."
-							bind:value={customerName}
-							onfocus={() => (showCustSuggest = true)}
-							onblur={() => setTimeout(() => (showCustSuggest = false), 180)}
-							autocomplete="off"
-							class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+							placeholder="Contoh: Setoran ke kas warung, Bayar Amidis..."
+							bind:value={payoutNote}
+							class="w-full min-w-0 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
 						/>
-
-						{#if showCustSuggest && filteredCustomers.length > 0}
-							<div
-								class="absolute left-0 right-0 top-full mt-1 z-20 bg-white rounded-2xl shadow-lg border border-stone-200 overflow-hidden max-h-52 overflow-y-auto"
-							>
-								{#each filteredCustomers as c (c.id)}
-									<button
-										type="button"
-										onmousedown={() => selectCustomer(c)}
-										class="w-full px-3.5 py-2.5 text-left hover:bg-teal-50 flex items-center justify-between text-sm border-b border-stone-50 last:border-0 cursor-pointer"
-									>
-										<span class="font-medium text-stone-800">{c.name}</span>
-										<span class="text-xs px-2 py-0.5 rounded-md bg-stone-100 text-stone-600 font-semibold">
-											{c.preferred_channel} · {c.tx_count}x
-										</span>
-									</button>
-								{/each}
-							</div>
-						{/if}
-
-						{#if !customerName && appStore.customers.length > 0}
-							<div class="mt-2 flex flex-wrap items-center gap-1.5">
-								<span class="text-[11px] text-stone-400 flex items-center gap-1">
-									<Sparkles class="w-3 h-3" /> Sering:
-								</span>
-								{#each appStore.customers.slice(0, 5) as c (c.id)}
-									<button
-										type="button"
-										onclick={() => selectCustomer(c)}
-										class="text-xs px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-teal-50 hover:text-teal-800 text-stone-700 font-medium transition cursor-pointer"
-									>
-										{c.name}
-									</button>
-								{/each}
-							</div>
-						{/if}
 					</div>
 				{:else}
-					<!-- OUT Sub-mode: PAYOUT vs BELANJA BARANG -->
+					<!-- Item Autocomplete -->
+					<div class="relative">
+						<label for="tx-item" class="block text-xs font-semibold text-stone-600 mb-1.5">
+							Nama Barang / Belanjaan
+						</label>
+						<input
+							id="tx-item"
+							type="text"
+							placeholder="Contoh: Plastik Sampah 60x100, BlueBand, Bihun..."
+							bind:value={itemName}
+							onfocus={() => (showItemSuggest = true)}
+							onblur={() => setTimeout(() => (showItemSuggest = false), 180)}
+							autocomplete="off"
+							class="w-full min-w-0 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+						/>
+						{#if showItemSuggest && filteredItems.length > 0}
+							<div
+								class="absolute left-0 right-0 top-full mt-1 z-20 bg-white rounded-2xl shadow-lg border border-stone-200 overflow-hidden max-h-48 overflow-y-auto overscroll-contain"
+							>
+								{#each filteredItems as it (it.id)}
+									<button
+										type="button"
+										onpointerdown={(e) => {
+											e.preventDefault();
+											selectItem(it);
+										}}
+										class="w-full px-3.5 py-2.5 text-left hover:bg-rose-50 flex items-center justify-between gap-2 text-sm border-b border-stone-50 last:border-0 cursor-pointer"
+									>
+										<div class="min-w-0 flex-1">
+											<div class="font-medium text-stone-800 truncate">{it.name}</div>
+											<div class="text-[11px] text-stone-400 truncate">{it.category}</div>
+										</div>
+										{#if it.last_price > 0}
+											<span class="shrink-0 text-xs font-semibold text-stone-600 tabular-nums">
+												{formatRupiah(it.last_price)}
+											</span>
+										{/if}
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</div>
+
+					<!-- Category Chips -->
 					<div>
 						<span class="block text-xs font-semibold text-stone-600 mb-1.5">
-							Jenis Pengeluaran
+							Kategori Barang
 						</span>
-						<div class="grid grid-cols-2 gap-2">
-							<button
-								type="button"
-								onclick={() => (outMode = 'PAYOUT')}
-								class="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-sm font-semibold transition cursor-pointer
-								{outMode === 'PAYOUT'
-									? 'bg-amber-50 border-amber-400 text-amber-900 shadow-xs'
-									: 'bg-white border-stone-200 text-stone-600 hover:border-stone-300'}"
-							>
-								<Wallet class="w-4 h-4" />
-								PAYOUT / Tarik Kas
-							</button>
-							<button
-								type="button"
-								onclick={() => (outMode = 'BARANG')}
-								class="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-sm font-semibold transition cursor-pointer
-								{outMode === 'BARANG'
-									? 'bg-rose-50 border-rose-400 text-rose-900 shadow-xs'
-									: 'bg-white border-stone-200 text-stone-600 hover:border-stone-300'}"
-							>
-								<ShoppingBag class="w-4 h-4" />
-								Belanja Barang
-							</button>
+						<div class="flex flex-wrap gap-1.5">
+							{#each appStore.settings.expense_categories as cat}
+								<button
+									type="button"
+									onclick={() => (category = cat)}
+									class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer
+									{category === cat
+										? 'bg-rose-600 text-white border-rose-600'
+										: 'bg-white text-stone-700 border-stone-200 hover:border-stone-300'}"
+								>
+									{cat}
+								</button>
+							{/each}
 						</div>
 					</div>
-
-					{#if outMode === 'PAYOUT'}
-						<!-- Quick Payout Presets -->
-						<div>
-							<span class="block text-xs font-semibold text-stone-500 mb-1.5">
-								Nominal Cepat Payout
-							</span>
-							<div class="flex flex-wrap gap-1.5">
-								{#each PAYOUT_PRESETS as preset}
-									<button
-										type="button"
-										onclick={() => (amountDisplay = formatInputNumber(String(preset)))}
-										class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer
-										{numericAmount === preset
-											? 'bg-amber-500 text-white border-amber-500'
-											: 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100'}"
-									>
-										{formatRupiah(preset, { compact: true })}
-									</button>
-								{/each}
-							</div>
-						</div>
-
-						<div>
-							<label for="tx-payout-note" class="block text-xs font-semibold text-stone-600 mb-1.5">
-								Keterangan Payout (opsional)
-							</label>
-							<input
-								id="tx-payout-note"
-								type="text"
-								placeholder="Contoh: Setoran ke kas warung, Bayar Amidis..."
-								bind:value={payoutNote}
-								class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-							/>
-						</div>
-					{:else}
-						<!-- Item Autocomplete -->
-						<div class="relative">
-							<label for="tx-item" class="block text-xs font-semibold text-stone-600 mb-1.5">
-								Nama Barang / Belanjaan
-							</label>
-							<input
-								id="tx-item"
-								type="text"
-								placeholder="Contoh: Plastik Sampah 60x100, BlueBand, Bihun..."
-								bind:value={itemName}
-								onfocus={() => (showItemSuggest = true)}
-								onblur={() => setTimeout(() => (showItemSuggest = false), 180)}
-								autocomplete="off"
-								class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-							/>
-							{#if showItemSuggest && filteredItems.length > 0}
-								<div
-									class="absolute left-0 right-0 top-full mt-1 z-20 bg-white rounded-2xl shadow-lg border border-stone-200 overflow-hidden max-h-52 overflow-y-auto"
-								>
-									{#each filteredItems as it (it.id)}
-										<button
-											type="button"
-											onmousedown={() => selectItem(it)}
-											class="w-full px-3.5 py-2.5 text-left hover:bg-rose-50 flex items-center justify-between text-sm border-b border-stone-50 last:border-0 cursor-pointer"
-										>
-											<div>
-												<div class="font-medium text-stone-800">{it.name}</div>
-												<div class="text-[11px] text-stone-400">{it.category}</div>
-											</div>
-											{#if it.last_price > 0}
-												<span class="text-xs font-semibold text-stone-600 tabular-nums">
-													{formatRupiah(it.last_price)}
-												</span>
-											{/if}
-										</button>
-									{/each}
-								</div>
-							{/if}
-						</div>
-
-						<!-- Category Chips -->
-						<div>
-							<span class="block text-xs font-semibold text-stone-600 mb-1.5">
-								Kategori Barang
-							</span>
-							<div class="flex flex-wrap gap-1.5">
-								{#each appStore.settings.expense_categories as cat}
-									<button
-										type="button"
-										onclick={() => (category = cat)}
-										class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer
-										{category === cat
-											? 'bg-rose-600 text-white border-rose-600'
-											: 'bg-white text-stone-700 border-stone-200 hover:border-stone-300'}"
-									>
-										{cat}
-									</button>
-								{/each}
-							</div>
-						</div>
-					{/if}
 				{/if}
+			{/if}
 
-				<!-- Extra Notes -->
-				<div>
-					<label for="tx-notes" class="block text-xs font-semibold text-stone-600 mb-1.5">
-						Catatan Tambahan (opsional)
-					</label>
-					<input
-						id="tx-notes"
-						type="text"
-						placeholder="Catatan singkat jika diperlukan..."
-						bind:value={notes}
-						class="w-full rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-					/>
+			<!-- Extra Notes -->
+			<div>
+				<label for="tx-notes" class="block text-xs font-semibold text-stone-600 mb-1.5">
+					Catatan Tambahan (opsional)
+				</label>
+				<input
+					id="tx-notes"
+					type="text"
+					placeholder="Catatan singkat jika diperlukan..."
+					bind:value={notes}
+					class="w-full min-w-0 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+				/>
+			</div>
+
+			{#if errorMsg}
+				<div
+					role="alert"
+					aria-live="polite"
+					class="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-700"
+				>
+					{errorMsg}
 				</div>
+			{/if}
+		</div>
 
-				{#if errorMsg}
-					<div
-						role="alert"
-						aria-live="polite"
-						class="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-700"
-					>
-						{errorMsg}
-					</div>
-				{/if}
-
-				<!-- Actions -->
-				<div class="pt-2 flex flex-col gap-2">
-					<div class="flex gap-2">
-						{#if appStore.editingTx}
-							{#if !confirmDelete}
-								<button
-									type="button"
-									onclick={() => (confirmDelete = true)}
-									class="px-3.5 py-3 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 flex items-center justify-center gap-1.5 text-sm font-semibold transition cursor-pointer"
-								>
-									<Trash2 class="w-4 h-4" />
-								</button>
-							{:else}
-								<button
-									type="button"
-									disabled={saving}
-									onclick={handleDelete}
-									class="px-3.5 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer"
-								>
-									Yakin Hapus?
-								</button>
-							{/if}
-						{/if}
-
+		<!-- Pinned Actions Footer -->
+		<div class="shrink-0 border-t border-stone-100 bg-white px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4 flex flex-col gap-2">
+			<div class="flex gap-2">
+				{#if isEdit}
+					{#if !confirmDelete}
 						<button
-							type="submit"
-							disabled={saving}
-							class="flex-1 py-3 rounded-xl text-sm font-bold text-white shadow-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60
-							{type === 'IN'
-								? 'bg-emerald-600 hover:bg-emerald-700'
-								: 'bg-rose-600 hover:bg-rose-700'}"
+							type="button"
+							aria-label="Hapus transaksi"
+							onclick={() => (confirmDelete = true)}
+							class="shrink-0 px-3.5 py-3 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 flex items-center justify-center gap-1.5 text-sm font-semibold transition cursor-pointer"
 						>
-							<Check class="w-4 h-4" />
-							{saving
-								? 'Menyimpan...'
-								: appStore.editingTx
-									? 'Simpan Perubahan'
-									: 'Simpan Transaksi'}
+							<Trash2 class="w-4 h-4" />
 						</button>
-					</div>
-
-					{#if !appStore.editingTx}
+					{:else}
 						<button
 							type="button"
 							disabled={saving}
-							onclick={() => save(true)}
-							class="w-full py-2.5 rounded-xl border border-stone-200 hover:bg-stone-50 text-xs font-semibold text-stone-600 transition cursor-pointer"
+							onclick={handleDelete}
+							class="shrink-0 px-3.5 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer"
 						>
-							Simpan & Catat Lagi
+							Yakin Hapus?
 						</button>
 					{/if}
-				</div>
-			</form>
+				{/if}
+
+				<button
+					type="submit"
+					disabled={saving}
+					class="flex-1 min-w-0 py-3 rounded-xl text-sm font-bold text-white shadow-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60
+					{type === 'IN'
+						? 'bg-emerald-600 hover:bg-emerald-700'
+						: 'bg-rose-600 hover:bg-rose-700'}"
+				>
+					<Check class="w-4 h-4 shrink-0" />
+					<span class="truncate">
+						{saving
+							? 'Menyimpan...'
+							: isEdit
+								? 'Simpan Perubahan'
+								: 'Simpan Transaksi'}
+					</span>
+				</button>
+			</div>
+
+			{#if !isEdit}
+				<button
+					type="button"
+					disabled={saving}
+					onclick={() => save(true)}
+					class="w-full py-2.5 rounded-xl border border-stone-200 hover:bg-stone-50 text-xs font-semibold text-stone-600 transition cursor-pointer"
+				>
+					Simpan & Catat Lagi
+				</button>
+			{/if}
 		</div>
-	</div>
-{/if}
+	</form>
+</dialog>

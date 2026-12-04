@@ -1,7 +1,15 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getSettings, updateSettings } from '$lib/server/db';
-import { createSessionCookie, setAppPin, verifyPin, isPinEnabled } from '$lib/server/auth';
+import {
+	createSessionCookie,
+	formatLockDuration,
+	getPinLockStatus,
+	isPinEnabled,
+	recordFailedPinAttempt,
+	setAppPin,
+	verifyPin
+} from '$lib/server/auth';
 
 export const GET: RequestHandler = () => {
 	return json(getSettings());
@@ -14,8 +22,34 @@ export const PUT: RequestHandler = async ({ request, cookies }) => {
 		if (body?.action === 'set_pin') {
 			const currentPin = String(body?.current_pin ?? '');
 			const newPin = String(body?.new_pin ?? '');
-			if (isPinEnabled() && !verifyPin(currentPin)) {
-				return json({ error: 'PIN lama tidak sesuai' }, { status: 400 });
+			if (isPinEnabled()) {
+				const currentLock = getPinLockStatus();
+				if (currentLock.locked) {
+					return json(
+						{
+							error: `Verifikasi PIN dikunci sementara. Coba lagi dalam ${formatLockDuration(currentLock.remaining_seconds)}.`
+						},
+						{
+							status: 429,
+							headers: { 'Retry-After': String(currentLock.remaining_seconds) }
+						}
+					);
+				}
+				if (!verifyPin(currentPin)) {
+					const lock = recordFailedPinAttempt();
+					if (lock.locked) {
+						return json(
+							{
+								error: `PIN lama salah ${lock.failed_attempts}x. Verifikasi dikunci selama ${formatLockDuration(lock.remaining_seconds)}.`
+							},
+							{
+								status: 429,
+								headers: { 'Retry-After': String(lock.remaining_seconds) }
+							}
+						);
+					}
+					return json({ error: 'PIN lama tidak sesuai' }, { status: 400 });
+				}
 			}
 			setAppPin(newPin);
 			if (newPin.trim()) {

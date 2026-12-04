@@ -11,6 +11,17 @@
 	font-variant-numeric: tabular-nums;
 }
 
+dialog:modal {
+	overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+	overflow: hidden;
+	overscroll-behavior: contain;
+	background: rgb(12 10 9 / 0.45);
+	backdrop-filter: blur(2px);
+}
+
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
 	width: 6px;

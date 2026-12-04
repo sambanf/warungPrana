@@ -5,6 +5,84 @@ import { getSettingRaw, setSettingRaw } from './db';
 const COOKIE_NAME = 'wp_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
+const LOCK_KEY_ATTEMPTS = 'pin_failed_attempts';
+const LOCK_KEY_UNTIL = 'pin_locked_until';
+
+// Escalating lockout durations (seconds) at 3, 5, and 10+ failed attempts
+const LOCK_DURATION_3_FAILS = 60; // 1 minute
+const LOCK_DURATION_5_FAILS = 15 * 60; // 15 minutes
+const LOCK_DURATION_10_FAILS = 24 * 60 * 60; // 24 hours
+
+export interface PinLockStatus {
+	locked: boolean;
+	failed_attempts: number;
+	locked_until: number;
+	remaining_seconds: number;
+	next_lock_at: number;
+}
+
+function getNextLockThreshold(failedAttempts: number): number {
+	if (failedAttempts < 3) return 3;
+	if (failedAttempts < 5) return 5;
+	return 10;
+}
+
+export function formatLockDuration(totalSeconds: number): string {
+	const secs = Math.max(1, Math.ceil(totalSeconds));
+	const hours = Math.floor(secs / 3600);
+	const mins = Math.floor((secs % 3600) / 60);
+	const remSecs = secs % 60;
+
+	if (hours > 0) {
+		return mins > 0 ? `${hours} jam ${mins} menit` : `${hours} jam`;
+	}
+	if (mins > 0) {
+		return remSecs > 0 ? `${mins} menit ${remSecs} detik` : `${mins} menit`;
+	}
+	return `${remSecs} detik`;
+}
+
+export function getPinLockStatus(now = Date.now()): PinLockStatus {
+	const failedAttempts = Math.max(0, Number(getSettingRaw(LOCK_KEY_ATTEMPTS) || '0') || 0);
+	const lockedUntil = Math.max(0, Number(getSettingRaw(LOCK_KEY_UNTIL) || '0') || 0);
+	const remainingMs = lockedUntil - now;
+	const locked = remainingMs > 0;
+
+	return {
+		locked,
+		failed_attempts: failedAttempts,
+		locked_until: locked ? lockedUntil : 0,
+		remaining_seconds: locked ? Math.ceil(remainingMs / 1000) : 0,
+		next_lock_at: getNextLockThreshold(failedAttempts)
+	};
+}
+
+export function recordFailedPinAttempt(now = Date.now()): PinLockStatus {
+	const prevAttempts = Math.max(0, Number(getSettingRaw(LOCK_KEY_ATTEMPTS) || '0') || 0);
+	const attempts = prevAttempts + 1;
+	setSettingRaw(LOCK_KEY_ATTEMPTS, String(attempts));
+
+	let lockSeconds = 0;
+	if (attempts >= 10) {
+		lockSeconds = LOCK_DURATION_10_FAILS;
+	} else if (attempts === 5) {
+		lockSeconds = LOCK_DURATION_5_FAILS;
+	} else if (attempts === 3) {
+		lockSeconds = LOCK_DURATION_3_FAILS;
+	}
+
+	if (lockSeconds > 0) {
+		setSettingRaw(LOCK_KEY_UNTIL, String(now + lockSeconds * 1000));
+	}
+
+	return getPinLockStatus(now);
+}
+
+export function resetPinLockout(): void {
+	setSettingRaw(LOCK_KEY_ATTEMPTS, '0');
+	setSettingRaw(LOCK_KEY_UNTIL, '0');
+}
+
 function getSecret(): string {
 	const envSecret = (process.env.AUTH_SECRET || '').trim();
 	if (envSecret) return envSecret;
@@ -60,12 +138,14 @@ export function setAppPin(newPin: string): void {
 	const clean = newPin.trim();
 	if (!clean) {
 		setSettingRaw('pin_hash', '');
+		resetPinLockout();
 		return;
 	}
 	if (!/^\d{4,6}$/.test(clean)) {
 		throw new Error('PIN harus berupa 4 sampai 6 digit angka');
 	}
 	setSettingRaw('pin_hash', hashPin(clean));
+	resetPinLockout();
 }
 
 function signToken(payload: string): string {

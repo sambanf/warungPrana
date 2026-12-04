@@ -391,14 +391,19 @@ function syncMasterFromTransaction(tx: {
 	return { canonicalCustomer, canonicalItem };
 }
 
-function assertTxDateAllowed(dateStr: string, existingDate?: string): void {
-	if (existingDate && dateStr === existingDate) return;
+function assertTxDateAllowed(
+	dateStr: string,
+	options: { existingDate?: string; allowBackdate?: boolean } = {}
+): void {
+	if (options.existingDate && dateStr === options.existingDate) return;
 	const today = getTodayDateStr();
-	const minDate = getMinTxDateStr(TX_MAX_BACKDATE_DAYS);
-	if (dateStr < minDate) {
-		throw new Error(
-			`Tanggal terlalu lama. Maksimal ${TX_MAX_BACKDATE_DAYS} hari ke belakang (mulai ${formatDateShort(minDate)})`
-		);
+	if (!options.allowBackdate) {
+		const minDate = getMinTxDateStr(TX_MAX_BACKDATE_DAYS);
+		if (dateStr < minDate) {
+			throw new Error(
+				`Tanggal terlalu lama. Maksimal ${TX_MAX_BACKDATE_DAYS} hari ke belakang (mulai ${formatDateShort(minDate)})`
+			);
+		}
 	}
 	if (dateStr > today) {
 		throw new Error(`Tanggal tidak boleh melebihi hari ini (${formatDateShort(today)})`);
@@ -529,7 +534,7 @@ export function updateTransaction(
 		amount: number;
 		notes?: string;
 	},
-	options: { enforceDateWindow?: boolean } = {}
+	options: { enforceDateWindow?: boolean; allowBackdate?: boolean } = {}
 ): Transaction | null {
 	const db = getDb();
 	const existing = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as unknown as
@@ -547,7 +552,10 @@ export function updateTransaction(
 		throw new Error('Format tanggal tidak valid');
 	}
 	if (options.enforceDateWindow) {
-		assertTxDateAllowed(input.date, existing.date);
+		assertTxDateAllowed(input.date, {
+			existingDate: existing.date,
+			allowBackdate: options.allowBackdate
+		});
 	}
 
 	const rawCustomer = type === 'IN' ? normalizeName(input.customer_name || input.description || '') : '';
